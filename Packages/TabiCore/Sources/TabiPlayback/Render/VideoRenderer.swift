@@ -47,7 +47,7 @@ public final class VideoRenderer: NSObject, CAMetalDisplayLinkDelegate, @uncheck
     private var scaled: (any MTLTexture)?
     private var scaler: (any MTLFXSpatialScaler)?
     private var scalerKey: [Int] = []
-    private var layerTransfer: ColorInfo.Transfer?
+    private var layerColor: LayerColor?
     private var overlayTextures: [(texture: any MTLTexture, rect: CGRect)] = []
     private var overlayVersion = -1
     private var frameIndex: UInt32 = 0
@@ -91,7 +91,7 @@ public final class VideoRenderer: NSObject, CAMetalDisplayLinkDelegate, @uncheck
         layer.allowsNextDrawableTimeout = true
         layer.isOpaque = true
         layer.contentsGravity = .resize
-        layer.colorspace = CGColorSpace(name: CGColorSpace.itur_709)
+        layer.colorspace = Self.space(wideGamut: false)
     }
 
     deinit { stop() }
@@ -208,7 +208,7 @@ public final class VideoRenderer: NSObject, CAMetalDisplayLinkDelegate, @uncheck
             clear(target, commands)
             return
         }
-        updateLayer(for: frame.color)
+        updateLayer(for: frame)
         frameIndex &+= 1
 
         if let encoder = commands.makeComputeCommandEncoder() {
@@ -324,25 +324,48 @@ public final class VideoRenderer: NSObject, CAMetalDisplayLinkDelegate, @uncheck
         return texture
     }
 
+    private struct LayerColor: Equatable {
+        var transfer: ColorInfo.Transfer
+        var wideGamut: Bool
+        var mastering: Data?, light: Data?
+    }
+
+    /// What the system itself uses for such video, so that the window, picture
+    /// in picture and other players agree. The space named after BT.709 is
+    /// darker than all of them.
+    private static func space(wideGamut: Bool) -> CGColorSpace? {
+        CVImageBufferCreateColorSpaceFromAttachments([
+            kCVImageBufferColorPrimariesKey: wideGamut ? kCVImageBufferColorPrimaries_ITU_R_2020 : kCVImageBufferColorPrimaries_ITU_R_709_2,
+            kCVImageBufferTransferFunctionKey: kCVImageBufferTransferFunction_ITU_R_709_2,
+            kCVImageBufferYCbCrMatrixKey: wideGamut ? kCVImageBufferYCbCrMatrix_ITU_R_2020 : kCVImageBufferYCbCrMatrix_ITU_R_709_2,
+        ] as CFDictionary)?.takeRetainedValue()
+    }
+
     /// HDR signals go to the layer as they are, tagged with their standard;
     /// the system maps them to what the display can do.
-    private func updateLayer(for color: ColorInfo) {
-        guard layerTransfer != color.transfer else { return }
-        layerTransfer = color.transfer
+    private func updateLayer(for frame: VideoFrame) {
+        func data(_ key: CFString) -> Data? {
+            frame.color.transfer == .pq ? CVBufferCopyAttachment(frame.pixelBuffer, key, nil) as? Data : nil
+        }
+        let color = LayerColor(transfer: frame.color.transfer, wideGamut: frame.color.wideGamut,
+                               mastering: data(kCVImageBufferMasteringDisplayColorVolumeKey), light: data(kCVImageBufferContentLightLevelInfoKey))
+        guard layerColor != color else { return }
+        layerColor = color
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        layer.wantsExtendedDynamicRangeContent = color.transfer != .sdr
         switch color.transfer {
         case .sdr:
-            layer.wantsExtendedDynamicRangeContent = false
             layer.edrMetadata = nil
-            layer.colorspace = CGColorSpace(name: color.wideGamut ? CGColorSpace.itur_2020 : CGColorSpace.itur_709)
+            layer.colorspace = Self.space(wideGamut: color.wideGamut)
         case .hlg:
-            layer.wantsExtendedDynamicRangeContent = true
             layer.edrMetadata = .hlg
             layer.colorspace = CGColorSpace(name: CGColorSpace.itur_2100_HLG)
         case .pq:
-            layer.wantsExtendedDynamicRangeContent = true
-            layer.edrMetadata = .hdr10(minLuminance: 0.005, maxLuminance: 1000, opticalOutputScale: 10_000)
+            // Without word from the stream, what most of them are made for.
+            layer.edrMetadata = color.mastering == nil && color.light == nil
+                ? .hdr10(minLuminance: 0.005, maxLuminance: 1000, opticalOutputScale: 10_000)
+                : .hdr10(displayInfo: color.mastering, contentInfo: color.light, opticalOutputScale: 10_000)
             layer.colorspace = CGColorSpace(name: CGColorSpace.itur_2100_PQ)
         }
         CATransaction.commit()
