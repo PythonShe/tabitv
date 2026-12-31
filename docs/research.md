@@ -66,3 +66,24 @@ the original. `TABI_ENHANCE` in `QualityLab` repeats it.
 
 Super resolution is what one sees. The noise filter is subtle: it helps poor
 channels a little and costs clean ones less than anyone notices.
+
+## Deinterlacing quality
+
+Three 1080i broadcasts, 180 frames each, on the machine above. Wrong weaves
+are frames of 60-field video shown woven. PSNR is luma against a
+540-line progressive original made from the same clip.
+
+| Clip | Wrong weaves | PSNR |
+|---|---|---|
+| A | 84 -> 2 | 42.40 -> 42.90 dB |
+| B, outdoors in snow | 33 -> 0 | 37.71 -> 39.33 dB |
+| C | 0 -> 0 | 40.84 -> 40.78 dB |
+
+The change: a frame without a cadence is interpolated unless ten clean frames
+prove it whole, and a difference below one 8-bit step counts as still.
+
+## Colour
+
+- macOS 27.3.1 draws `CGColorSpace.itur_709` with a gamma of 2.4. The space
+  AVFoundation gives the same video is about 1.96.
+- Smoothing bands and fitting in bright whites costs 0.1 ms at 1440x1080.

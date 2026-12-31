@@ -27,8 +27,13 @@ HLS            -> AVPlayer (frame output) --------------/
 - MPEG-2 and interlaced H.264, most of Japanese broadcast video, decode in
   software: Apple silicon has no decoder for either. Everything else goes
   through VideoToolbox.
-- Order of the picture stages: deinterlace, noise, super resolution, scale.
-
+- Order of the picture stages: deinterlace, noise, super resolution, colour
+  with banding and bright whites, scale.
+- Fields are woven only when film cadence is found, or while a picture is
+  proven whole by ten clean frames; anything else is interpolated.
+- SDR goes to the screen in the colour space the system gives such video, not
+  the one named after BT.709, which is darker. HDR10 keeps the light levels
+  the stream states.
 - One Metal renderer for both paths: deinterlace, enhance, upscale, HDR.
 - AVPlayer handles HLS. When it cannot play a stream, FFmpeg
   takes over.
@@ -56,6 +61,10 @@ Enhancement by source height:
 | up to 720p | on | VideoToolbox super resolution, then MetalFX |
 | 1080p | on | MetalFX |
 | 4K | off | none |
+
+With enhancement on, SDR pictures also lose the steps in soft gradients. A
+channel that goes beyond white has its brightest tenth fitted in, enhancement
+or not.
 
 No frame interpolation. Each step drops out when the Mac cannot keep up with
 the frame rate.
