@@ -1,6 +1,7 @@
 import CoreMedia
 import CoreVideo
 import Foundation
+import Metal
 import VideoToolbox
 
 private extension VTFrameProcessor {
@@ -133,6 +134,10 @@ final class SuperResolution {
     private let transfer: VTPixelTransferSession
     private let inputPool = PixelBufferPool()
     private let outputPool = PixelBufferPool()
+    private let finishedPool = PixelBufferPool()
+    private let gpu: GPU
+    private let keepRange: any MTLComputePipelineState
+    private let keepColour: any MTLComputePipelineState
     private let inputFormat: OSType
     let width: Int, height: Int, scale: Float
 
@@ -147,7 +152,8 @@ final class SuperResolution {
             .supportedScaleFactors(frameWidth: width, frameHeight: height).max()
     }
 
-    init?(width: Int, height: Int, scale: Float) {
+    init?(width: Int, height: Int, scale: Float, gpu: GPU? = .shared) {
+        guard let gpu, let keepRange = gpu.computePipeline("keep_range"), let keepColour = gpu.computePipeline("keep_colour") else { return nil }
         let configuration = VTLowLatencySuperResolutionScalerConfiguration(frameWidth: width, frameHeight: height, scaleFactor: scale)
         var session: VTPixelTransferSession?
         VTPixelTransferSessionCreate(allocator: nil, pixelTransferSessionOut: &session)
@@ -156,6 +162,9 @@ final class SuperResolution {
         self.configuration = configuration
         transfer = session
         inputFormat = format
+        self.gpu = gpu
+        self.keepRange = keepRange
+        self.keepColour = keepColour
         self.width = width
         self.height = height
         self.scale = scale
@@ -184,10 +193,28 @@ final class SuperResolution {
         guard let buffer = outputPool.make(width: outWidth, height: outHeight, format: inputFormat, extra: configuration.destinationPixelBufferAttributes),
               let input = VTFrameProcessorFrame(buffer: source, presentationTimeStamp: time),
               let output = VTFrameProcessorFrame(buffer: buffer, presentationTimeStamp: time) else { return frame }
-        guard processor.run(VTLowLatencySuperResolutionScalerParameters(sourceFrame: input, destinationFrame: output)) else { return frame }
-        frame.color.attach(to: buffer)
+        guard processor.run(VTLowLatencySuperResolutionScalerParameters(sourceFrame: input, destinationFrame: output)),
+              let finished = finish(buffer, source: source) else { return frame }
+        frame.color.attach(to: finished)
         var out = frame
-        out.pixelBuffer = buffer
+        out.pixelBuffer = finished
         return out
+    }
+
+    private func finish(_ scaled: CVPixelBuffer, source: CVPixelBuffer) -> CVPixelBuffer? {
+        guard let buffer = finishedPool.make(width: CVPixelBufferGetWidth(scaled), height: CVPixelBufferGetHeight(scaled), format: inputFormat),
+              let from = gpu.planes(of: scaled), let original = gpu.planes(of: source),
+              let target = gpu.planes(of: buffer, usage: [.shaderRead, .shaderWrite]),
+              let commands = gpu.queue.makeCommandBuffer(), let encoder = commands.makeComputeCommandEncoder() else { return nil }
+        for (pipeline, textures) in [(keepRange, [from.luma, original.luma, target.luma]), (keepColour, [original.chroma, target.chroma])] {
+            encoder.setComputePipelineState(pipeline)
+            encoder.setTextures(textures, range: 0 ..< textures.count)
+            encoder.dispatchThreads(MTLSize(width: textures.last!.width, height: textures.last!.height, depth: 1),
+                                    threadsPerThreadgroup: MTLSize(width: 32, height: 8, depth: 1))
+        }
+        encoder.endEncoding()
+        commands.commit()
+        withExtendedLifetime((from, original, target)) { commands.waitUntilCompleted() }
+        return commands.status == .completed ? buffer : nil
     }
 }

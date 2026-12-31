@@ -64,6 +64,12 @@ the original. `TABI_ENHANCE` in `QualityLab` repeats it.
 | Outdoor report | 35.1 -> 35.5 dB | 31.9 -> 32.4 dB | 30.2 -> 30.6 dB | 0.45 -> 0.85 |
 | Studio | 42.0 -> 41.5 dB | 38.4 -> 38.6 dB | 32.3 -> 33.0 dB | 0.41 -> 0.80 |
 
+The scaler washes strong colours out (a saturated red or blue comes back
+visibly paler) and overshoots at edges. Taking the colour from the source and
+holding the luma within a tenth of the local range gives 32.62 -> 32.92 dB on
+the outdoor clip above and 30.30 -> 30.77 dB on a third one, for 0.03 less
+detail at most.
+
 Super resolution is what one sees. The noise filter is subtle: it helps poor
 channels a little and costs clean ones less than anyone notices.
 

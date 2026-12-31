@@ -114,6 +114,31 @@ struct Enhancement: CustomStringConvertible {
         #expect(result.restored > 30)
     }
 
+    @Test func strongColoursStayStrongAndInPlace() throws {
+        let width = 640, height = 360
+        var buffer: CVPixelBuffer?
+        CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                            [kCVPixelBufferIOSurfacePropertiesKey: [String: Int](), kCVPixelBufferMetalCompatibilityKey: true] as CFDictionary, &buffer)
+        CVPixelBufferLockBaseAddress(buffer!, [])
+        for y in 0 ..< height { memset(CVPixelBufferGetBaseAddressOfPlane(buffer!, 0)! + y * CVPixelBufferGetBytesPerRowOfPlane(buffer!, 0), 63, width) }
+        // Red on the left, blue on the right.
+        for y in 0 ..< height / 2 {
+            let row = (CVPixelBufferGetBaseAddressOfPlane(buffer!, 1)! + y * CVPixelBufferGetBytesPerRowOfPlane(buffer!, 1)).assumingMemoryBound(to: UInt8.self)
+            for x in 0 ..< width / 2 { row[x * 2] = x < width / 4 ? 102 : 240; row[x * 2 + 1] = x < width / 4 ? 240 : 118 }
+        }
+        CVPixelBufferUnlockBaseAddress(buffer!, [])
+        let scaler = try #require(SuperResolution(width: width, height: height, scale: 2))
+        let out = scaler.process(VideoFrame(pixelBuffer: buffer!, pts: 0, duration: 1, displayAspect: 16 / 9, color: .hd)).pixelBuffer
+        #expect(CVPixelBufferGetWidth(out) == width * 2)
+        CVPixelBufferLockBaseAddress(out, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(out, .readOnly) }
+        let row = (CVPixelBufferGetBaseAddressOfPlane(out, 1)! + height / 2 * CVPixelBufferGetBytesPerRowOfPlane(out, 1)).assumingMemoryBound(to: UInt8.self)
+        #expect(abs(Int(row[100 * 2]) - 102) <= 1 && abs(Int(row[100 * 2 + 1]) - 240) <= 1)
+        #expect(abs(Int(row[540 * 2]) - 240) <= 1 && abs(Int(row[540 * 2 + 1]) - 118) <= 1)
+        // Sample 160 was the first blue one and sat on pixel 320, now 640.
+        #expect(row[322 * 2] > 230 && row[317 * 2] < 112)
+    }
+
     /// A decoder's own buffers have no spare rows below the picture, and the
     /// scaler used to hand those pictures back untouched.
     @Test(arguments: [(640, 360, 1280), (720, 480, 1440), (720, 576, 1440), (1280, 720, 1920)])

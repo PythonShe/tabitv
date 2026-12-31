@@ -169,14 +169,14 @@ static inline float4 cubic(float t) {
 
 /// Sharper than the sampler's straight lines, which would soften a picture
 /// more each time it is moved.
-static float moved(texture2d<float, access::sample> t, float2 at) {
+static float2 moved(texture2d<float, access::sample> t, float2 at) {
     float2 q = at - 0.5, b = floor(q), f = q - b;
     int2 limit = int2(t.get_width(), t.get_height()) - 1;
     float4 wx = cubic(f.x), wy = cubic(f.y);
-    float sum = 0;
+    float2 sum = 0;
     for (int j = 0; j < 4; j++)
         for (int i = 0; i < 4; i++)
-            sum += wx[i] * wy[j] * t.read(uint2(clamp(int2(b) + int2(i - 1, j - 1), int2(0), limit))).r;
+            sum += wx[i] * wy[j] * t.read(uint2(clamp(int2(b) + int2(i - 1, j - 1), int2(0), limit))).rg;
     return sum;
 }
 
@@ -284,7 +284,7 @@ kernel void follow_motion(texture2d<float, access::sample> previous [[texture(0)
     }
     error[0] = max(error[0], close_mismatch(current, previous, int2(g), best[0]));
     error[1] = max(error[1], close_mismatch(current, next, int2(g), best[1]));
-    float a = moved(previous, float2(g) + 0.5 + best[0]), z = moved(next, float2(g) + 0.5 + best[1]);
+    float a = moved(previous, float2(g) + 0.5 + best[0]).r, z = moved(next, float2(g) + 0.5 + best[1]).r;
     // A vector of whole line pairs lands on lines the other field sent. In
     // between there is only what was interpolated there.
     float2 sent = abs(fract(float2(best[0].y, best[1].y) * 0.5) - 0.5) * 2;
@@ -294,6 +294,38 @@ kernel void follow_motion(texture2d<float, access::sample> previous [[texture(0)
     float doubt = dot(float2(error[0], error[1]), trust) / (trust.x + trust.y) + abs(a - z) * 0.25;
     float amount = (1 - smoothstep(p.good, p.bad, doubt)) * saturate(0.1 + 1.2 * max(sent.x, sent.y));
     output.write(float4(saturate(mix(plain, found, amount)), 0, 0, 1), g);
+}
+
+// MARK: After the scaler
+
+/// The scaler invents edges a little brighter or darker than anything near
+/// them, which flickers. What it makes stays close to what was there.
+kernel void keep_range(texture2d<float, access::read> scaled [[texture(0)]],
+                       texture2d<float, access::read> source [[texture(1)]],
+                       texture2d<float, access::write> output [[texture(2)]],
+                       uint2 g [[thread_position_in_grid]]) {
+    float2 size = float2(source.get_width(), source.get_height());
+    int2 at = int2(floor((float2(g) + 0.5) / float2(output.get_width(), output.get_height()) * size - 0.5)), limit = int2(size) - 1;
+    float low = 1, high = 0;
+    for (int j = -1; j <= 2; j++)
+        for (int i = -1; i <= 2; i++) {
+            float v = source.read(uint2(clamp(at + int2(i, j), int2(0), limit))).r;
+            low = min(low, v);
+            high = max(high, v);
+        }
+    float room = 0.1 * (high - low);
+    output.write(float4(clamp(scaled.read(g).r, low - room, high + room), 0, 0, 1), g);
+}
+
+/// The scaler washes strong colours out, so they come from the source.
+kernel void keep_colour(texture2d<float, access::sample> source [[texture(0)]],
+                        texture2d<float, access::write> output [[texture(1)]],
+                        uint2 g [[thread_position_in_grid]]) {
+    float2 scale = float2(source.get_width(), source.get_height()) / float2(output.get_width(), output.get_height());
+    // Colour sits on the left one of its two pixels, a quarter of its own
+    // width beside its middle.
+    float2 at = float2((float(g.x) + 0.25) * scale.x + 0.25, (float(g.y) + 0.5) * scale.y);
+    output.write(float4(saturate(moved(source, at)), 0, 1), g);
 }
 
 // MARK: Presentation
