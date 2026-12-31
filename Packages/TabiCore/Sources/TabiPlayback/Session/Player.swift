@@ -175,6 +175,16 @@ public final class Player {
         }
     }
 
+    /// Film and drama with pictures made in between, at the pace of the
+    /// display.
+    public var smoothsMotion: Bool {
+        get { settings.smooth }
+        set {
+            settings.smooth = newValue
+            engine?.setSettings(settings)
+        }
+    }
+
     /// Height of the picture on screen, in pixels.
     public func setPictureHeight(_ height: Int) {
         guard settings.targetHeight != height else { return }

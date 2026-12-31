@@ -777,6 +777,32 @@ import Testing
         await player.shutDown()
     }
 
+    /// Pictures are collected ahead of time until the queue is full. After a
+    /// jump back none of them is ever due, and nothing made room.
+    @Test func seekingBackInHLSShowsTheNewPlaceSoon() async throws {
+        let server = try await twoVersions(broadcastWorks: true)
+        let player = Player()
+        player.setVolume(0, muted: true)
+        player.play(.init(StreamRequest(url: server.url("/cv.m3u8")), kind: .movie, startAt: 25))
+        func pictures(_ count: Int, after place: ClosedRange<TimeInterval>, within limit: TimeInterval) async throws -> Int {
+            let deadline = Date(timeIntervalSinceNow: limit)
+            var seen = 0
+            while seen < count, Date() < deadline {
+                let frame = player.frameSource?.nextFrame(hostTime: CFTimeInterval(DispatchTime.now().uptimeNanoseconds) / 1e9, halfRefresh: 0.004)
+                if let frame, place.contains(frame.pts), player.state == .playing { seen += 1 }
+                try await Task.sleep(for: .milliseconds(8))
+            }
+            return seen
+        }
+        let before = try await pictures(40, after: 0 ... 100, within: 10)
+        #expect(player.stats.engine == "AVPlayer" && before == 40)
+        // Media times of the file begin somewhat above zero.
+        player.seek(to: 5)
+        let after = try await pictures(20, after: 0 ... 12, within: 5)
+        #expect(after == 20)
+        await player.shutDown()
+    }
+
     /// AVPlayer stands still at the end until it is told to go on.
     @Test func aFinishedHLSFilmPlaysOnAfterASeek() async throws {
         let server = try await twoVersions(broadcastWorks: true)

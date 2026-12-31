@@ -262,6 +262,8 @@ final class SystemEngine: NSObject, PlaybackEngine, AVPlayerItemLegibleOutputPus
 
     func nextFrame(hostTime: CFTimeInterval, halfRefresh: TimeInterval) -> VideoFrame? {
         guard let time = itemTime(hostTime) else { return nil }
+        // Pictures are collected half a second early, never more.
+        frames.dropUnreachable(after: time + 0.6)
         return frames.next(at: time, halfRefresh: halfRefresh) ?? frames.takeFirst()
     }
 
@@ -270,8 +272,8 @@ final class SystemEngine: NSObject, PlaybackEngine, AVPlayerItemLegibleOutputPus
         return itemTime(hostTime).map(captions.current(at:)) ?? (0, [])
     }
 
-    /// Collects pictures a little before they are due, which gives the
-    /// enhancement stages time to work.
+    /// Collects pictures before they are due, which gives the stages time to
+    /// work. The queue is what limits how many.
     private func pictureLoop() {
         let processor = FrameProcessor()
         var lastTime = -TimeInterval.infinity
@@ -291,9 +293,11 @@ final class SystemEngine: NSObject, PlaybackEngine, AVPlayerItemLegibleOutputPus
             }
             lastTime = time
             processor.settings = settings
+            processor.refresh = frames.refresh
             var took = false
-            // Ask further ahead first; AVPlayer answers with what it has.
-            for lead in stride(from: 0.0, through: 0.12, by: 0.008) {
+            // AVPlayer has them half a second early. The steps are shorter than
+            // any picture, so none is skipped.
+            for lead in stride(from: 0.0, through: 0.5, by: 0.016) {
                 let wanted = CMTime(seconds: time + lead, preferredTimescale: 90_000)
                 guard video.hasNewPixelBuffer(forItemTime: wanted) else { continue }
                 let (picture, shown) = video.pixelBufferAndDisplayTime(forItemTime: wanted)
@@ -324,6 +328,7 @@ final class SystemEngine: NSObject, PlaybackEngine, AVPlayerItemLegibleOutputPus
         sizeChanged(size)
         lock.withLock { self.width = width; self.height = height; hasPicture = true; pictureMissingSince = nil }
         processor.process(frame) { [frames] in frames.append($0) }
+        if frames.capacity != processor.wantedQueue { frames.capacity = processor.wantedQueue }
         lock.withLock { stages = processor.activeStages }
     }
 

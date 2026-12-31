@@ -9,7 +9,8 @@ Decided 2026-12-31. Steps 1 to 3 of the build order are done; mobile is open.
 3. Program guide, with catch-up where the provider supports it.
 4. Movies and series, with resume.
 5. Player: fast channel changes, in-window, fullscreen, picture-in-picture,
-   audio and subtitle tracks, keyboard control, one Enhance switch.
+   audio and subtitle tracks, keyboard control, one Enhance switch and one for
+   smooth motion.
 
 Out: recording, multiview, Stalker, sync, artwork services, profiles, sports,
 trackers, media servers, a user-facing engine picker.
@@ -28,7 +29,7 @@ HLS            -> AVPlayer (frame output) --------------/
   software: Apple silicon has no decoder for either. Everything else goes
   through VideoToolbox.
 - Order of the picture stages: deinterlace, follow motion, noise, super
-  resolution, colour with banding and bright whites, scale.
+  resolution or smooth motion, colour with banding and bright whites, scale.
 - Fields are woven only when film cadence is found, or while a picture is
   proven whole by ten clean frames; anything else is interpolated.
 - With enhancement on, the lines a field lacks come from the fields before
@@ -46,7 +47,8 @@ HLS            -> AVPlayer (frame output) --------------/
   the system leaves out moves no picture.
 - One Metal renderer for both paths: deinterlace, enhance, upscale, HDR.
 - AVPlayer handles HLS. When it cannot play a stream, FFmpeg
-  takes over.
+  takes over. It hands out pictures half a second early, which is the time the
+  stages have.
 - A master playlist that offers the MPEG-2 broadcast plays it through our
   engine, for the ARIB captions and the second sound channel. When it fails
   to start, or after three stalls, AVPlayer takes over with the other
@@ -77,10 +79,26 @@ With enhancement on, SDR pictures also lose the steps in soft gradients. A
 channel that goes beyond white has its brightest tenth fitted in, enhancement
 or not.
 
-No frame interpolation. When the Mac cannot keep up with the frame rate, the
-steps drop out one after the other: super resolution of full HD, noise,
+When the Mac cannot keep up with the frame rate, the
+steps drop out one after the other: smooth motion, super resolution of full HD, noise,
 following motion, super resolution of smaller pictures, the rest. A queue that
 fills up now and then proves that it keeps up.
+
+Smooth motion is off by default. It makes pictures in between for SDR video of
+24, 25 or 30 whole pictures a second, up to full HD, also when film cadence had
+to be recovered first:
+
+- One picture for every refresh, or every second one above 125 Hz.
+- It begins after a second of such video, once the models are loaded, and
+  replaces super resolution meanwhile; both together take too long. MetalFX
+  enlarges.
+- It leaves drawn animation alone, which holds each drawing for two or three
+  pictures: a figure would glide, stop and glide again. The same goes for film
+  sent with repeated pictures.
+- Nothing is made across a cut. Blocks that neither original explains come
+  from the nearer one, a caption as a whole.
+- It stops in low power mode, when the Mac is hot, and when it cannot keep up;
+  then it tries again after five minutes, and each time after twice as long.
 
 For Japanese television: ARIB captions, dual mono audio with a choice of
 language, film cadence detection for 1080i, broadcast marks in titles, search

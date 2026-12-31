@@ -363,6 +363,160 @@ kernel void keep_colour(texture2d<float, access::sample> source [[texture(0)]],
     output.write(float4(saturate(moved(source, at)), 0, 1), g);
 }
 
+// MARK: Pictures in between
+
+kernel void shrink_luma(texture2d<float, access::sample> luma [[texture(0)]],
+                        texture2d<float, access::write> small [[texture(1)]],
+                        uint2 g [[thread_position_in_grid]]) {
+    float2 step = float2(luma.get_width(), luma.get_height()) / float2(small.get_width(), small.get_height());
+    float sum = 0;
+    for (int j = 0; j < 4; j++)
+        for (int i = 0; i < 4; i++) sum += luma.sample(pixel_sampler, (float2(g) + (float2(i, j) + 0.5) / 4) * step).r;
+    small.write(float4(sum / 16), g);
+}
+
+struct Change {
+    atomic_uint difference;
+    atomic_uint replaced;
+    atomic_uint before[32];
+    atomic_uint after[32];
+};
+
+kernel void compare_pictures(texture2d<float, access::read> a [[texture(0)]],
+                             texture2d<float, access::read> b [[texture(1)]],
+                             device Change &change [[buffer(0)]],
+                             uint2 g [[thread_position_in_grid]]) {
+    int2 limit = int2(a.get_width(), a.get_height()) - 1;
+    float one = a.read(g).r, two = b.read(g).r;
+    // A pan moves things a little, a cut replaces them.
+    float least = 1;
+    for (int j = -2; j <= 2; j++)
+        for (int i = -2; i <= 2; i++) least = min(least, abs(one - b.read(uint2(clamp(int2(g) + int2(i, j), int2(0), limit))).r));
+    atomic_fetch_add_explicit(&change.difference, uint(abs(one - two) * 1023), memory_order_relaxed);
+    atomic_fetch_add_explicit(&change.replaced, uint(least * 1023), memory_order_relaxed);
+    atomic_fetch_add_explicit(&change.before[min(31u, uint(one * 32))], 1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&change.after[min(31u, uint(two * 32))], 1, memory_order_relaxed);
+}
+
+struct VideoColor {
+    float red, blue;  // their part of the brightness
+    float chroma;     // range of the colour planes against that of the luma
+    float unit;       // from a sample to its code of 255
+};
+
+kernel void video_to_rgb(texture2d<float, access::sample> luma [[texture(0)]],
+                         texture2d<float, access::sample> chroma [[texture(1)]],
+                         texture2d<float, access::write> rgb [[texture(2)]],
+                         constant VideoColor &p [[buffer(0)]],
+                         uint2 g [[thread_position_in_grid]]) {
+    float2 scale = float2(luma.get_width(), luma.get_height()) / float2(rgb.get_width(), rgb.get_height());
+    float2 at = (float2(g) + 0.5) * scale;
+    float y = moved(luma, at).r * p.unit;
+    // Colour sits on the left one of its two pixels.
+    float2 c = (chroma.sample(pixel_sampler, float2((at.x + 0.5) * 0.5, at.y * 0.5)).rg * p.unit - 128.0 / 255) * p.chroma * 2;
+    float r = y + c.y * (1 - p.red), b = y + c.x * (1 - p.blue);
+    float green = (y - p.red * r - p.blue * b) / (1 - p.red - p.blue);
+    rgb.write(float4(r, green, b, 1), g);
+}
+
+/// Runs once for each pixel of the colour, which has four of the luma.
+kernel void rgb_to_video(texture2d<float, access::read> rgb [[texture(0)]],
+                         texture2d<float, access::write> luma [[texture(1)]],
+                         texture2d<float, access::write> chroma [[texture(2)]],
+                         constant VideoColor &p [[buffer(0)]],
+                         uint2 g [[thread_position_in_grid]]) {
+    float3 weights = float3(p.red, 1 - p.red - p.blue, p.blue);
+    int last = int(rgb.get_width()) - 1;
+    float2 sum = 0;
+    for (uint j = 0; j < 2; j++)
+        for (int i = -1; i <= 1; i++) {
+            int x = int(g.x) * 2 + i;
+            float3 c = rgb.read(uint2(clamp(x, 0, last), g.y * 2 + j)).rgb;
+            float y = dot(c, weights);
+            sum += (i == 0 ? 0.25 : 0.125) * float2((c.b - y) / (1 - p.blue), (c.r - y) / (1 - p.red));
+            if (i >= 0) luma.write(float4(saturate(y / p.unit)), uint2(x, g.y * 2 + j));
+        }
+    chroma.write(float4(saturate((sum / (2 * p.chroma) + 128.0 / 255) / p.unit), 0, 1), g);
+}
+
+struct MendParams {
+    float phase;
+    uint useFirst;
+};
+
+static inline float brightness(float4 c) { return dot(c.rgb, float3(0.2126, 0.7152, 0.0722)); }
+
+/// How far each block of 8x8 of a made picture is from what either original
+/// shows at the ends of its way, and whether the block stands still.
+kernel void judge_made(texture2d<float, access::sample> first [[texture(0)]],
+                       texture2d<float, access::sample> second [[texture(1)]],
+                       texture2d<float, access::sample> made [[texture(2)]],
+                       texture2d<float, access::sample> ahead [[texture(3)]],
+                       texture2d<float, access::sample> back [[texture(4)]],
+                       texture2d<float, access::write> doubts [[texture(5)]],
+                       constant MendParams &p [[buffer(0)]],
+                       uint2 g [[thread_position_in_grid]]) {
+    // The vectors come at a quarter of the size, in their own pixels.
+    float2 toFlow = float2(ahead.get_width(), ahead.get_height()) / float2(first.get_width(), first.get_height());
+    float2 length = 1 / toFlow;
+    float bad = 0, still = 0, mean = 0, square = 0, t = p.phase;
+    for (int j = 0; j < 4; j++)
+        for (int i = 0; i < 4; i++) {
+            float2 at = float2(g) * 8 + float2(i, j) * 2 + 1;
+            float2 f = ahead.sample(pixel_sampler, at * toFlow).rg * length;
+            f = ahead.sample(pixel_sampler, (at - t * f) * toFlow).rg * length;
+            float2 k = back.sample(pixel_sampler, at * toFlow).rg * length;
+            k = back.sample(pixel_sampler, (at - (1 - t) * k) * toFlow).rg * length;
+            float own = brightness(made.sample(pixel_sampler, at));
+            float4 there = float4(brightness(first.sample(pixel_sampler, at - t * f)), brightness(second.sample(pixel_sampler, at + (1 - t) * f)),
+                                  brightness(first.sample(pixel_sampler, at + t * k)), brightness(second.sample(pixel_sampler, at - (1 - t) * k)));
+            float4 off = abs(there - own);
+            bad += min(min(off.x, off.y), min(off.z, off.w));
+            still += abs(brightness(first.sample(pixel_sampler, at)) - brightness(second.sample(pixel_sampler, at)));
+            mean += own;
+            square += own * own;
+        }
+    mean /= 16;
+    float spread = sqrt(max(0.0, square / 16 - mean * mean));
+    doubts.write(float4(bad / 16 / (0.04 + 0.5 * spread), still / 16, 0, 1), g);
+}
+
+/// A caption that appears is explained in some blocks and not in others. Where
+/// doubts crowd they spread to what else changed nearby, so that all of the
+/// caption comes from the same original.
+kernel void spread_doubts(texture2d<float, access::read> doubts [[texture(0)]],
+                          texture2d<float, access::write> wider [[texture(1)]],
+                          uint2 g [[thread_position_in_grid]]) {
+    int2 last = int2(doubts.get_width(), doubts.get_height()) - 1;
+    float2 own = doubts.read(g).rg;
+    if (own.x < 2 && own.y > 0.03) {
+        int crowd = 0;
+        for (int j = -2; j <= 2; j++)
+            for (int i = -2; i <= 2; i++) crowd += doubts.read(uint2(clamp(int2(g) + int2(i, j), int2(0), last))).r >= 2;
+        if (crowd >= 5) own.x = 2;
+    }
+    wider.write(float4(own, 0, 1), g);
+}
+
+kernel void mend_made(texture2d<float, access::read> first [[texture(0)]],
+                      texture2d<float, access::read> second [[texture(1)]],
+                      texture2d<float, access::read> made [[texture(2)]],
+                      texture2d<float, access::read> doubts [[texture(3)]],
+                      texture2d<float, access::write> output [[texture(4)]],
+                      constant MendParams &p [[buffer(0)]],
+                      uint2 g [[thread_position_in_grid]]) {
+    int2 block = int2(g / 8), last = int2(doubts.get_width(), doubts.get_height()) - 1;
+    // One block further, so that no torn rim is left around a caption.
+    float2 worst = 0;
+    for (int j = -1; j <= 1; j++)
+        for (int i = -1; i <= 1; i++) worst = max(worst, doubts.read(uint2(clamp(block + int2(i, j), int2(0), last))).rg);
+    float3 a = first.read(g).rgb, b = second.read(g).rgb;
+    float3 rgb = mix(made.read(g).rgb, p.useFirst ? a : b, smoothstep(1.0, 2.0, worst.x));
+    // What stands still keeps the sharpness of the originals.
+    rgb = mix(mix(a, b, p.phase), rgb, smoothstep(0.004, 0.010, worst.y));
+    output.write(float4(rgb, 1), g);
+}
+
 // MARK: Presentation
 
 struct ColorParams {

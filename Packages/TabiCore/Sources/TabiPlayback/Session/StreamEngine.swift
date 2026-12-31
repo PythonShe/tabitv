@@ -360,6 +360,7 @@ final class StreamEngine: PlaybackEngine, @unchecked Sendable {
             }
             guard let item = queue.next(timeout: 0.05) else { return }
             processor.settings = settings
+            processor.refresh = frames.refresh
             decoder.assumesHDColor = lock.withLock { info?.isISDB ?? false }
 
             func handle(_ frame: VideoFrame) {
@@ -379,6 +380,7 @@ final class StreamEngine: PlaybackEngine, @unchecked Sendable {
                 let running = lock.withLock { isRunning }
                 if running, frame.pts < output.time - 0.3 { return }
                 processor.process(frame) { [frames, epoch] in frames.append($0, epoch: epoch) }
+                if frames.capacity != processor.wantedQueue { frames.capacity = processor.wantedQueue }
                 lock.withLock {
                     _stats.isFilm = processor.isFilm
                     _stats.stages = processor.activeStages

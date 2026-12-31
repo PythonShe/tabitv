@@ -86,3 +86,42 @@ import Testing
         print(String(format: "LAB scaler median %.2f ms", times.sorted()[15]))
     }
 }
+
+/// Leaves out every second picture of real footage and makes it again:
+/// TABI_BETWEEN=<clip.nv12>:<width>:<height>, 60 pictures a second. With
+/// TABI_BETWEEN_OUT=<folder> those below 28 dB are written for the eye.
+@Suite struct BetweenLab {
+    static let clip = ProcessInfo.processInfo.environment["TABI_BETWEEN"]?.split(separator: ":").map(String.init) ?? []
+
+    @Test(.enabled(if: clip.count == 3)) func between() async throws {
+        let clip = try Clip(URL(filePath: Self.clip[0]), width: Int(Self.clip[1])!, height: Int(Self.clip[2])!)
+        let smoother = try #require(MotionSmoother()), truths = try #require(MotionSmoother()), watch = try #require(MotionWatch())
+        smoother.start()
+        truths.start()
+        for _ in 0 ..< 600 where !smoother.isReady || !truths.isReady { try await Task.sleep(for: .milliseconds(100)) }
+        var scores: [(made: Double, held: Double, index: Int)] = [], cuts = 0, last: [UInt8] = []
+        for k in stride(from: 0, to: clip.count - 1, by: 2) {
+            let frame = clip.frame(k, pts: Double(k) / 60, duration: 1.0 / 30, interlaced: false)
+            let change = watch.note(frame)
+            if change?.isCut == true { cuts += 1 }
+            let out = smoother.finish(smoother.prepare(frame, change: change, step: 1.0 / 60))
+            let end = luma(try #require(out.last).pixelBuffer)
+            if out.count == 2 {
+                let truth = truths.finish(truths.prepare(clip.frame(k - 1, pts: 0, duration: 1, interlaced: false), change: nil, step: 1)).last!
+                let real = luma(truth.pixelBuffer), made = luma(out[0].pixelBuffer)
+                scores.append((psnr(made, real), psnr(last, real), k - 1))
+                if let folder = ProcessInfo.processInfo.environment["TABI_BETWEEN_OUT"], scores.last!.made < 28 {
+                    for (name, picture) in [("made", made), ("real", real)] {
+                        try Data(picture).write(to: URL(filePath: folder).appending(path: String(format: "%.1f-%d-%@.gray", scores.last!.made, k - 1, name)))
+                    }
+                }
+            }
+            last = end
+        }
+        // Where nothing moves every way is right.
+        let moving = scores.filter { $0.held < 40 }
+        func mean(_ of: ((made: Double, held: Double, index: Int)) -> Double) -> Double { moving.map(of).reduce(0, +) / Double(max(1, moving.count)) }
+        print(String(format: "LAB between: %d moving pictures, %d cuts, held %.2f dB, made %.2f dB, worst %.2f, worse than held %d", moving.count, cuts,
+                     mean { $0.held }, mean { $0.made }, moving.map(\.made).min() ?? 0, moving.count { $0.made < $0.held - 0.2 }))
+    }
+}

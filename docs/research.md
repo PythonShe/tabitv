@@ -142,6 +142,35 @@ The last three are photographs moved by a known amount per field.
   its surroundings, snowflakes and clear logos turn into dashes, which PSNR
   does not show.
 
+## Smooth motion
+
+`VTFrameRateConversion` with `VTOpticalFlow`, both at normal quality and
+1920x1080. Every second picture of the three broadcasts left out and made
+again, over the pictures that change (held is what one sees without it):
+
+| Clip | Held | Made | Worst made |
+|---|---|---|---|
+| A | 33.37 dB | 40.70 dB | 27.79 dB |
+| B, outdoors in snow | 30.27 dB | 37.38 dB | 27.19 dB |
+| C | 28.83 dB | 36.31 dB | 30.08 dB |
+
+- The worst ones are captions that change. The conversion alone shows them
+  half there; the mask takes them whole from one original.
+- Per picture of 24 to 120 a second: vectors 16 ms, conversion and mask 24 ms,
+  on two threads, of 41.7. At 30 it is 16 and 22 of 33.3. No picture late, with
+  the noise filter on and drawn at 3840x2160. 1.3 GB of memory.
+- 1440x1080 takes twice as long as 1920x1080, so everything is brought to that
+  size first.
+- The first start ever compiles the models, 6 to 10 s in the background. Later
+  ones take half a second.
+- `VTLowLatencyFrameInterpolation` softens even still pictures (31 dB at 720p)
+  and only makes fixed phases. MetalFX interpolation wants depth and motion.
+- A cut: the mean difference of 160x90 grey copies, allowing for two pixels of
+  movement, above 10.5 of 255, or above 5.25 with a tenth of the histogram
+  moved. No false alarm in 9,120 pairs, none of 132 missed.
+
+`TABI_BETWEEN` in `QualityLab` repeats the table.
+
 ## Colour
 
 - macOS 27.3.1 draws `CGColorSpace.itur_709` with a gamma of 2.4. The space

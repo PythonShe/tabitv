@@ -9,7 +9,7 @@ import Synchronization
 /// With a height it also draws them, for a window that tall.
 public enum HeadlessProbe {
     @MainActor
-    public static func run(_ item: Player.Item, seconds: TimeInterval, height: Int? = nil, log: @escaping (String) -> Void) async {
+    public static func run(_ item: Player.Item, seconds: TimeInterval, height: Int? = nil, smooth: Bool = false, log: @escaping (String) -> Void) async {
         let begin = ProcessInfo.processInfo.systemUptime
         func stamp() -> String { String(format: "%7.2f", ProcessInfo.processInfo.systemUptime - begin) }
         let player = Player()
@@ -26,14 +26,17 @@ public enum HeadlessProbe {
             }
         }
         if let height { player.setPictureHeight(height) }
+        player.smoothsMotion = smooth
         let screen = height.flatMap(OffscreenView.init)
         player.play(item)
-        var captions = 0, version = 0, ticks = 0
+        var captions = 0, version = 0, ticks = 0, next = CACurrentMediaTime()
         while ProcessInfo.processInfo.systemUptime - begin < seconds {
-            try? await Task.sleep(for: .milliseconds(8))
+            // Refreshes as even as those of a display.
+            next = max(next + 1.0 / 120, CACurrentMediaTime())
+            try? await Task.sleep(until: .now + .seconds(next - CACurrentMediaTime()), tolerance: .zero)
             guard let source = player.frameSource else { continue }
-            let host = CFTimeInterval(DispatchTime.now().uptimeNanoseconds) / 1e9
-            if let frame = source.nextFrame(hostTime: host, halfRefresh: 0.004) { screen?.draw(frame) }
+            let host = next
+            if let frame = source.nextFrame(hostTime: host, halfRefresh: 1.0 / 240) { screen?.draw(frame) }
             let current = source.overlays(hostTime: host, pictureSize: CGSize(width: 1920, height: 1080))
             if current.version != version, current.version != 0 { captions += 1 }
             version = current.version

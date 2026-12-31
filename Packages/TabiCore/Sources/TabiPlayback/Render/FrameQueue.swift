@@ -11,6 +11,7 @@ final class FrameQueue: @unchecked Sendable {
     private var repeats = false
     private var lastQueued: TimeInterval?
     private var _capacity: Int
+    private var _refresh: TimeInterval = 1.0 / 60
     private var _late = 0
     private var _total = 0
 
@@ -23,6 +24,8 @@ final class FrameQueue: @unchecked Sendable {
     var count: Int { condition.withLock { frames.count } }
     var firstTime: TimeInterval? { condition.withLock { frames.first?.pts } }
     var lastTime: TimeInterval? { condition.withLock { lastQueued } }
+    /// How long whoever takes the pictures shows one.
+    var refresh: TimeInterval { condition.withLock { _refresh } }
     var capacity: Int {
         get { condition.withLock { _capacity } }
         set { condition.withLock { _capacity = newValue; condition.broadcast() } }
@@ -55,6 +58,8 @@ final class FrameQueue: @unchecked Sendable {
     ///   so that rounding never holds one back a whole refresh.
     func next(at time: TimeInterval, halfRefresh: TimeInterval) -> VideoFrame? {
         condition.withLock {
+            // Displays report it with a little noise.
+            if abs(halfRefresh * 2 / _refresh - 1) > 0.02 { _refresh = halfRefresh * 2 }
             var due: VideoFrame?
             while let first = frames.first, first.pts <= time + halfRefresh {
                 if due != nil { _late += 1 }
@@ -94,6 +99,18 @@ final class FrameQueue: @unchecked Sendable {
             let old = frames.prefix { $0.pts < time }.count
             guard old > 0 else { return }
             frames.removeFirst(old)
+            condition.broadcast()
+        }
+    }
+
+    /// Lets go of what a jump back has put out of reach. Whoever waits for room
+    /// would wait until the clock gets there again.
+    func dropUnreachable(after time: TimeInterval) {
+        condition.withLock {
+            guard let first = frames.first, first.pts > time else { return }
+            frames.removeAll()
+            generation += 1
+            lastQueued = nil
             condition.broadcast()
         }
     }

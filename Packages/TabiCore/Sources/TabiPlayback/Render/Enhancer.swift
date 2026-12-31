@@ -4,11 +4,11 @@ import Foundation
 import Metal
 import VideoToolbox
 
-private extension VTFrameProcessor {
+extension VTFrameProcessor {
     /// Runs one frame and waits. For the engine's own threads, which have
     /// nothing else to do meanwhile. Nil when no answer came: some input is
     /// never answered, and a channel must not freeze over it.
-    func run(_ parameters: any VTFrameProcessorParameters) -> Bool? {
+    func run(_ parameters: any VTFrameProcessorParameters, patience: TimeInterval = 2) -> Bool? {
         final class Outcome: @unchecked Sendable { var ok = false }
         let done = DispatchSemaphore(value: 0)
         let outcome = Outcome()
@@ -16,7 +16,7 @@ private extension VTFrameProcessor {
             outcome.ok = error == nil
             done.signal()
         }
-        return done.wait(timeout: .now() + 2) == .success ? outcome.ok : nil
+        return done.wait(timeout: .now() + patience) == .success ? outcome.ok : nil
     }
 }
 
@@ -209,7 +209,10 @@ final class SuperResolution: @unchecked Sendable {
     private let keepColour: any MTLComputePipelineState
     private let format: OSType
     private var steady = SteadyTime()
-    private(set) var isStuck = false
+    private let lock = NSLock()
+    private var stuck = false
+    /// No longer answers. Safe to ask from any thread.
+    var isStuck: Bool { lock.withLock { stuck } }
     let plan: Plan
 
     /// Starting a session can take a while. Never on the main thread.
@@ -294,7 +297,7 @@ final class SuperResolution: @unchecked Sendable {
             }
         }
         guard group.wait(timeout: .now() + 2) == .success else {
-            isStuck = true
+            lock.withLock { stuck = true }
             return nil
         }
         return outcome.lock.withLock { outcome.failed } ? nil : outputs
