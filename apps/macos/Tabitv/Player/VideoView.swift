@@ -120,8 +120,10 @@ final class VideoView: NSView {
     func showFeed(_ next: CALayer?) {
         feedLayer?.removeFromSuperlayer()
         feedLayer = next
-        next.map { layer?.insertSublayer($0, above: picture) }
-        needsLayout = true
+        guard let next else { return }
+        // Starting needs a size, and the next layout may come too late for it.
+        next.frame = picture.frame
+        layer?.insertSublayer(next, above: picture)
     }
 
     override func viewDidChangeBackingProperties() {

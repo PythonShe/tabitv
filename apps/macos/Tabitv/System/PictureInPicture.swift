@@ -9,8 +9,7 @@ final class PictureInPicture: NSObject {
     private unowned let video: VideoView
     private var controller: AVPictureInPictureController?
     private var feed: PictureFeed?
-    private var possible: NSKeyValueObservation?
-    private var giveUp: Task<Void, Never>?
+    private var starting: Task<Void, Never>?
     private(set) var isActive = false
 
     var onChange: (() -> Void)?
@@ -40,16 +39,17 @@ final class PictureInPicture: NSObject {
         let made = AVPictureInPictureController(contentSource: .init(sampleBufferDisplayLayer: feed.layer, playbackDelegate: self))
         made.delegate = self
         controller = made
-        // The system needs a first picture before it agrees.
-        possible = made.observe(\.isPictureInPicturePossible, options: [.initial, .new]) { [weak self] _, _ in
-            Task { @MainActor in
-                guard let self, let controller = self.controller, self.possible != nil, controller.isPictureInPicturePossible else { return }
-                self.possible = nil
-                controller.startPictureInPicture()
+        // The system can agree before the layer has a picture, and then divides
+        // by a picture size of zero.
+        starting = Task { [weak self] in
+            let end = ContinuousClock.now + .seconds(5)
+            while !(made.isPictureInPicturePossible && feed.layer.isReadyForDisplay) {
+                try? await Task.sleep(for: .milliseconds(20))
+                if Task.isCancelled { return }
+                if .now > end { self?.finish(); return }
             }
-        }
-        giveUp = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(5))
+            made.startPictureInPicture()
+            try? await Task.sleep(until: end)
             guard !Task.isCancelled, let self, !isActive else { return }
             finish()
         }
@@ -58,8 +58,7 @@ final class PictureInPicture: NSObject {
     private func stop() { isActive ? controller?.stopPictureInPicture() : finish() }
 
     private func finish() {
-        giveUp?.cancel()
-        possible = nil
+        starting?.cancel()
         isActive = false
         controller = nil
         feed = nil
@@ -71,7 +70,7 @@ final class PictureInPicture: NSObject {
 
 extension PictureInPicture: @preconcurrency AVPictureInPictureControllerDelegate {
     func pictureInPictureControllerDidStartPictureInPicture(_: AVPictureInPictureController) {
-        giveUp?.cancel()
+        starting?.cancel()
         isActive = true
         onChange?()
     }
