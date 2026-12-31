@@ -27,8 +27,8 @@ HLS            -> AVPlayer (frame output) --------------/
 - MPEG-2 and interlaced H.264, most of Japanese broadcast video, decode in
   software: Apple silicon has no decoder for either. Everything else goes
   through VideoToolbox.
-- Order of the picture stages: deinterlace, follow motion, noise, super resolution, colour
-  with banding and bright whites, scale.
+- Order of the picture stages: deinterlace, follow motion, noise, super
+  resolution, colour with banding and bright whites, scale.
 - Fields are woven only when film cadence is found, or while a picture is
   proven whole by ten clean frames; anything else is interpolated.
 - With enhancement on, the lines a field lacks come from the fields before
@@ -37,6 +37,7 @@ HLS            -> AVPlayer (frame output) --------------/
 - SDR goes to the screen in the colour space the system gives such video, not
   the one named after BT.709, which is darker. HDR10 keeps the light levels
   the stream states.
+- Super resolution only supplies the luma. Colour comes from the source.
 - One Metal renderer for both paths: deinterlace, enhance, upscale, HDR.
 - AVPlayer handles HLS. When it cannot play a stream, FFmpeg
   takes over.
@@ -52,6 +53,8 @@ HLS            -> AVPlayer (frame output) --------------/
 - A live playlist that goes away or stops moving is opened again for a
   minute, longer with long segments, before the channel counts as over.
 - After waking, a connection that stays silent for a second is replaced.
+- Captions the system makes from the sound are listed when they can show
+  something for the chosen sound, and never turn on by themselves.
 - WebVTT captions are read from their samples. As attributed strings they
   make AVFoundation grow by 15 MB a minute.
 - Most of the work is audio/video sync, broken timestamps, reconnects and

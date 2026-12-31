@@ -172,9 +172,12 @@ final class SystemEngine: NSObject, PlaybackEngine, AVPlayerItemLegibleOutputPus
         item.select(option, in: group)
         lock.withLock { selection.audio = id }
         announceTracks()
+        // Captions the system writes from the sound belong to one language.
+        Task { await loadTracks() }
     }
 
     func selectSubtitle(_ id: Int?) {
+        lock.withLock { prefersSubtitles = id != nil }
         captions.clear()
         if let id, let (group, option) = lock.withLock({ options[id] }) {
             item.select(option, in: group)
@@ -432,28 +435,33 @@ final class SystemEngine: NSObject, PlaybackEngine, AVPlayerItemLegibleOutputPus
 
     // MARK: Tracks
 
-    private func loadTracks() async {
+    @MainActor private func loadTracks() async {
         var tracks: [MediaTrack] = [], options: [Int: (AVMediaSelectionGroup, AVMediaSelectionOption)] = [:]
-        var audio: Int?, subtitle: Int?
+        var audio: Int?, subtitle: Int?, written: Int?
         for (kind, characteristic) in [(MediaTrack.Kind.audio, AVMediaCharacteristic.audible), (.subtitle, .legible)] {
             guard let group = try? await asset.loadMediaSelectionGroup(for: characteristic) else { continue }
             let chosen = item.currentMediaSelection.selectedMediaOption(in: group)
-            for option in group.options where !option.hasMediaCharacteristic(.containsOnlyForcedSubtitles) {
+            // The others would be listed and never show a word.
+            let usable = kind == .audio ? group.options : item.selectableMediaSelectionOptions(in: group)
+            for option in usable where !option.hasMediaCharacteristic(.containsOnlyForcedSubtitles) {
                 let id = tracks.count + 1
                 tracks.append(MediaTrack(id: id, kind: kind, language: option.extendedLanguageTag, title: option.displayName,
                                          codec: "", isDefault: option == group.defaultOption))
                 options[id] = (group, option)
+                if kind == .subtitle, written == nil, !option.hasMediaCharacteristic(.machineGenerated) { written = id }
                 if option == chosen { if kind == .audio { audio = id } else { subtitle = id } }
             }
         }
-        lock.withLock {
+        let wantsSubtitles = lock.withLock {
             self.options = options
             selection.tracks = tracks
             selection.audio = audio
             selection.subtitle = subtitle
+            return prefersSubtitles
         }
-        if prefersSubtitles, subtitle == nil, let first = tracks.first(where: { $0.kind == .subtitle }) {
-            selectSubtitle(first.id)
+        // Machine-made ones are there to be chosen, not to appear unasked.
+        if wantsSubtitles, subtitle == nil, let written {
+            selectSubtitle(written)
         } else {
             announceTracks()
         }

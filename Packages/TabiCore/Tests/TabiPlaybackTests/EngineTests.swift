@@ -634,6 +634,49 @@ import Testing
         await player.shutDown()
     }
 
+    @Test func onlyCaptionsThatCanShowSomethingAreOffered() async throws {
+        let folder = Fixtures.directory, type = "application/vnd.apple.mpegurl"
+        let source = try Fixtures.make("live.ts", Fixtures.ts(seconds: 40)).path
+        let video = try Data(contentsOf: Fixtures.make("sv.m3u8", ["-i", source, "-c", "copy", "-f", "hls", "-hls_time", "2", "-hls_list_size", "0",
+                                                                  "-hls_segment_filename", folder.appending(path: "sv%d.ts").path]))
+        let master = Data("""
+        #EXTM3U
+        #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="s",NAME="Written",LANGUAGE="ja",AUTOSELECT=YES,DEFAULT=NO,URI="written.m3u8"
+        #EXT-X-STREAM-INF:BANDWIDTH=2000000,CODECS="avc1.42c01e,mp4a.40.2",RESOLUTION=640x360,SUBTITLES="s"
+        sv.m3u8
+
+        """.utf8)
+        let written = Data("#EXTM3U\n#EXT-X-TARGETDURATION:40\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXTINF:40.0,\nw.vtt\n#EXT-X-ENDLIST\n".utf8)
+        let server = try await FaultServer { _, path, _ in
+            switch path {
+            case "/master.m3u8": .init(contentType: type, body: master, sendsLength: true)
+            case "/written.m3u8": .init(contentType: type, body: written, sendsLength: true)
+            case "/w.vtt": .init(contentType: "text/vtt", body: Data("WEBVTT\n\n00:00:00.000 --> 00:00:40.000\nHello\n".utf8), sendsLength: true)
+            case "/sv.m3u8": .init(contentType: type, body: video, sendsLength: true)
+            default: .init(body: (try? Data(contentsOf: folder.appending(path: String(path.dropFirst())))) ?? Data(), sendsLength: true)
+            }
+        }
+        let player = Player()
+        player.setVolume(0, muted: true)
+        player.prefersSubtitles = true
+        player.play(.init(StreamRequest(url: server.url("/master.m3u8")), kind: .recording))
+        func subtitles() -> [MediaTrack] { player.tracks.tracks.filter { $0.kind == .subtitle } }
+        func wait(_ condition: () -> Bool) async throws -> Bool {
+            let deadline = Date(timeIntervalSinceNow: 8)
+            while !condition(), Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
+            return condition()
+        }
+        #expect(try await wait { player.tracks.subtitle != nil })
+        #expect(subtitles().first { $0.id == player.tracks.subtitle }?.language == "ja")
+        // Turned off, they stay off when the sound changes.
+        player.selectSubtitle(nil)
+        let audio = try #require(player.tracks.audio)
+        player.selectAudio(audio)
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(player.tracks.subtitle == nil && player.tracks.audio == audio && !subtitles().isEmpty)
+        await player.shutDown()
+    }
+
     /// Also when the first attempt to open it again fails.
     @Test(arguments: [0.0, 4]) func theChosenLanguageSurvivesALoss(outage: TimeInterval) async throws {
         let folder = Fixtures.directory, type = "application/vnd.apple.mpegurl"
