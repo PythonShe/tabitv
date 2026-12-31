@@ -218,6 +218,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             let images = ["play.tv", "calendar.day.timeline.left", "film.stack"].enumerated().map { NSImage(systemSymbolName: $1, accessibilityDescription: names[$0]) ?? NSImage() }
             let item = NSToolbarItemGroup(itemIdentifier: id, images: images, selectionMode: .selectOne, labels: names, target: self, action: #selector(placeChanged(_:)))
             for (sub, name) in zip(item.subitems, names) { sub.toolTip = name }
+            item.role = .tabs
             item.setSelected(true, at: session.place.rawValue)
             item.label = String(localized: "View")
             places = item

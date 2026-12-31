@@ -41,6 +41,7 @@ final class LibraryViewController: NSViewController, NSCollectionViewDataSource,
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
     override func loadView() {
+        kindControl.role = .tabs
         kindControl.selectedSegment = 0
         kindControl.target = self
         kindControl.action = #selector(kindChanged)

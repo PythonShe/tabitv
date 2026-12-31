@@ -42,6 +42,7 @@ final class ControlBar: NSView {
         glass.style = .clear
         glass.cornerRadius = 22
         glass.tintColor = NSColor.black.withAlphaComponent(0.35)
+        glass.effectIsInteractive = true
         glass.autoresizingMask = [.width, .height]
         addSubview(glass)
         let content = FlippedView()
