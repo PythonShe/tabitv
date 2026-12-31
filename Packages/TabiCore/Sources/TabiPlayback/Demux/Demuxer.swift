@@ -36,6 +36,15 @@ final class Demuxer: @unchecked Sendable {
     private(set) var info = Info(isLive: false, duration: nil, isSeekable: false, format: "")
     private(set) var tracks: [MediaTrack] = []
     private var mapper = TimelineMapper()
+    /// Since when the live playlist has brought nothing new, in all and
+    /// since it was last opened. Counts only while somebody reads.
+    private var stuckSince: TimeInterval?
+    private var staleSince: TimeInterval?
+    /// How long to look for a live playlist that went away.
+    private let patience: TimeInterval
+    /// FFmpeg reads a playlist that no longer moves for many minutes. Opened
+    /// again it sometimes does move, so there are a few goes at it.
+    private var isStale: Bool { staleSince.map { ProcessInfo.processInfo.systemUptime - $0 > patience / 3 } ?? false }
     private var seenReconnects = 0
     private var fileStart: TimeInterval = 0
     private var hasPacket = false
@@ -57,8 +66,9 @@ final class Demuxer: @unchecked Sendable {
         var nextDTS: TimeInterval?
     }
 
-    init(request: StreamRequest, isLive: Bool, limits: HTTPByteReader.Limits = .init()) {
+    init(request: StreamRequest, isLive: Bool, limits: HTTPByteReader.Limits = .init(), patience: TimeInterval = 60) {
         tabi_silence_logs()
+        self.patience = patience
         self.request = request
         self.limits = limits
         wantsLive = isLive
@@ -85,8 +95,9 @@ final class Demuxer: @unchecked Sendable {
         guard let context = avformat_alloc_context() else { throw .unsupported }
         format = context
         context.pointee.interrupt_callback = AVIOInterruptCB(callback: { opaque in
-            Unmanaged<IOBridge.Pool>.fromOpaque(opaque!).takeUnretainedValue().isClosed ? 1 : 0
-        }, opaque: Unmanaged.passUnretained(pool).toOpaque())
+            let demuxer = Unmanaged<Demuxer>.fromOpaque(opaque!).takeUnretainedValue()
+            return demuxer.pool.isClosed || demuxer.isStale ? 1 : 0
+        }, opaque: Unmanaged.passUnretained(self).toOpaque())
         context.pointee.opaque = Unmanaged.passUnretained(self).toOpaque()
         defaultOpen = context.pointee.io_open
         defaultClose = context.pointee.io_close2
@@ -110,6 +121,10 @@ final class Demuxer: @unchecked Sendable {
             guard let bridge = IOBridge(reader: reader, response: response, pool: pool) else { throw .cancelled }
             main = bridge
             context.pointee.pb = bridge.context
+            // From here on FFmpeg would close the reader as one of its own.
+            // The flag also stops the HLS demuxer from looking for FFmpeg's
+            // HTTP options on our streams.
+            context.pointee.flags |= AVFMT_FLAG_CUSTOM_IO
             if wantsLive {
                 // Servers send lengths and range headers with endless
                 // streams too, and playlists without a length.
@@ -119,9 +134,6 @@ final class Demuxer: @unchecked Sendable {
                 case .webPage, .other: break
                 }
             }
-            // AVFMT_FLAG_CUSTOM_IO also stops the HLS demuxer from looking
-            // for FFmpeg's own HTTP options on our streams.
-            context.pointee.flags |= AVFMT_FLAG_CUSTOM_IO
         }
         context.pointee.flags |= AVFMT_FLAG_GENPTS
         context.pointee.probesize = 2 << 20
@@ -168,11 +180,17 @@ final class Demuxer: @unchecked Sendable {
     /// stream reconnects inside its reader. Starts over until the playlist
     /// is back; the timeline goes on where it was.
     ///
+    /// A server whose source died can serve its last playlist for ever, so
+    /// the patience counts from the last new packet.
+    ///
     /// - Returns: false when the broadcast is over for good.
-    func reopen(giveUpAfter patience: TimeInterval) throws(StreamError) -> Bool {
+    func reopen() throws(StreamError) -> Bool {
         stateLock.withLock { isReopening = true; wantsRetry = false }
         defer { stateLock.withLock { isReopening = false } }
-        let begin = ProcessInfo.processInfo.systemUptime, before = (info: info, tracks: tracks)
+        let now = ProcessInfo.processInfo.systemUptime, begin = stuckSince ?? now, before = (info: info, tracks: tracks)
+        stuckSince = begin
+        staleSince = nil
+        guard now - begin <= patience else { return false }
         var pause: TimeInterval = 0.5
         while true {
             avformat_close_input(&format)
@@ -230,12 +248,17 @@ final class Demuxer: @unchecked Sendable {
         guard let format else { throw .cancelled }
         if !pending.isEmpty { return pending.removeFirst() }
         while true {
+            if info.isLive, info.format == "hls", staleSince == nil {
+                staleSince = ProcessInfo.processInfo.systemUptime
+                stuckSince = stuckSince ?? staleSince
+            }
             guard let packet = av_packet_alloc() else { throw .unsupported }
             let status = av_read_frame(format, packet)
             if status < 0 {
                 var p: UnsafeMutablePointer<AVPacket>? = packet
                 av_packet_free(&p)
                 if status == TABI_ERROR_AGAIN { continue }
+                if isStale, !pool.isClosed { return .end }
                 if status == TABI_ERROR_EOF, main?.lastError == nil, !pool.isClosed { return .end }
                 throw error(for: status, fallback: .ended)
             }
@@ -311,7 +334,10 @@ final class Demuxer: @unchecked Sendable {
             dts = raw + offset
         } else {
             switch mapper.map(track: index, raw: raw, duration: duration) {
-            case .time(let time): dts = time
+            case .time(let time):
+                dts = time
+                stuckSince = nil
+                staleSince = nil
             case .duplicate: return drop()
             }
         }

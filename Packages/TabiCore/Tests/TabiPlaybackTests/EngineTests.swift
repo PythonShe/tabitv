@@ -308,6 +308,34 @@ import Testing
         #expect(await w.wait(6) { $0.engine.position > time + 3 })
     }
 
+    /// The source behind it died, and the server goes on with what it has.
+    @Test func aFrozenPlaylistIsNotAskedForForEver() async throws {
+        let segments = try Fixtures.segments()
+        let list = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:3\n#EXT-X-MEDIA-SEQUENCE:0\n" + (0 ..< 3).map { "#EXTINF:2.0,\n/\($0).ts\n" }.joined()
+        let server = try await FaultServer { _, path, _ in
+            if path.hasSuffix(".ts") { return .init(body: segments[Int(path.dropFirst().dropLast(3))! % segments.count], sendsLength: true) }
+            return .init(contentType: "application/vnd.apple.mpegurl", body: Data(list.utf8), sendsLength: true)
+        }
+        var limits = StreamEngine.Limits()
+        limits.playlistPatience = 6
+        let w = Watcher(engine(server.url("/live.m3u8"), limits: limits))
+        defer { w.stop() }
+        #expect(await w.wait(4) { $0.states.contains(.playing) })
+        #expect(await w.wait(15) { $0.states.last == .failed(.ended) })
+        // Asking again did not play the same thing again.
+        #expect(w.engine.position < 7)
+    }
+
+    /// FFmpeg used to close our reader as if it were its own.
+    @Test func headersWithoutABodyDoNoHarm() async throws {
+        let server = try await FaultServer { _, _, _ in .init(contentType: "application/vnd.apple.mpegurl", body: Data(count: 4000), dropAfter: 0, sendsLength: true) }
+        for _ in 0 ..< 5 {
+            let w = Watcher(engine(server.url("/live.m3u8")))
+            defer { w.stop() }
+            #expect(await w.wait(8) { if case .failed = $0.states.last { true } else { false } })
+        }
+    }
+
     /// Some servers put file headers on endless streams.
     @Test func aChannelThatLooksLikeAFileReconnectsAsAChannel() async throws {
         let body = try Fixtures.live(), rate = Double(body.count) / 40

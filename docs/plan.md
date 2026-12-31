@@ -36,7 +36,8 @@ HLS            -> AVPlayer (frame output) --------------/
   engine, for the ARIB captions and the second sound channel. When it fails
   to start, or after three stalls, AVPlayer takes over with the other
   versions for half an hour, or until the network changes.
-- A live playlist that goes away is asked for again for a minute.
+- A live playlist that goes away or stops moving is opened again for a
+  minute before the channel counts as over.
 - WebVTT captions are read from their samples. As attributed strings they
   make AVFoundation grow by 15 MB a minute.
 - Most of the work is audio/video sync, broken timestamps, reconnects and

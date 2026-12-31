@@ -92,7 +92,7 @@ final class StreamEngine: PlaybackEngine, @unchecked Sendable {
         self.prefersSubtitles = prefersSubtitles
         self.opened = opened
         self.limits = limits
-        demuxer = Demuxer(request: request, isLive: isLive, limits: network)
+        demuxer = Demuxer(request: request, isLive: isLive, limits: network, patience: limits.playlistPatience)
         policy = BufferPolicy(isLive: isLive, limits: buffer)
     }
 
@@ -263,7 +263,7 @@ final class StreamEngine: PlaybackEngine, @unchecked Sendable {
     private func recover() -> Bool {
         guard demuxer.info.isLive, demuxer.info.format == "hls", !stopped else { return false }
         do throws(StreamError) {
-            return try demuxer.reopen(giveUpAfter: limits.playlistPatience)
+            return try demuxer.reopen()
         } catch {
             if error != .cancelled { lock.withLock { failure = error } }
             return false
