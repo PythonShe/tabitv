@@ -16,6 +16,7 @@ final class AudioOutput: @unchecked Sendable {
     /// Chunks not yet played, to hand over again when a device change makes
     /// the system drop what it had.
     private var recent: [(end: TimeInterval, sample: Sample)] = []
+    private var askedAt: TimeInterval = 0
     private var formats: [String: CMAudioFormatDescription] = [:]
 
     init() {
@@ -36,10 +37,24 @@ final class AudioOutput: @unchecked Sendable {
     var rate: Double { CMTimebaseGetRate(synchronizer.timebase) }
 
     func setRate(_ rate: Double, time: TimeInterval? = nil) {
+        lock.withLock { askedAt = ProcessInfo.processInfo.systemUptime }
         if let time {
             synchronizer.setRate(Float(rate), time: CMTime(seconds: time, preferredTimescale: 90_000))
         } else {
             synchronizer.rate = Float(rate)
+        }
+    }
+
+    /// Keeps a started clock at `rate`.
+    ///
+    /// Started again after a stall, the synchronizer now and then says it
+    /// runs while its clock stands still. The same rate again changes
+    /// nothing; a rate with a time does. Slow speakers get a second first.
+    func keepRate(_ rate: Double) {
+        if abs(Double(synchronizer.rate) - rate) > 0.001 {
+            setRate(rate)
+        } else if self.rate == 0, ProcessInfo.processInfo.systemUptime - lock.withLock({ askedAt }) > 1 {
+            setRate(rate, time: time)
         }
     }
 
@@ -50,6 +65,7 @@ final class AudioOutput: @unchecked Sendable {
         lock.withLock {
             synchronizer.rate = 0
             refill(from: time)
+            askedAt = ProcessInfo.processInfo.systemUptime
             synchronizer.setRate(rate, time: CMTime(seconds: time, preferredTimescale: 90_000))
         }
     }

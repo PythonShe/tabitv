@@ -532,8 +532,7 @@ final class StreamEngine: PlaybackEngine, @unchecked Sendable {
             } else {
                 // The clock needs a moment to report the jump.
                 if jumpToPicture() { return }
-                let rate = lock.withLock { policy.rate(buffered: buffered, now: now) }
-                if abs(output.rate - rate) > 0.001 { output.setRate(rate) }
+                output.keepRate(lock.withLock { policy.rate(buffered: buffered, now: now) })
                 setState(.playing)
             }
         } else if paused {
