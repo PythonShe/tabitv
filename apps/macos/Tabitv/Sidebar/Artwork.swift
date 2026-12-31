@@ -103,6 +103,8 @@ final class LogoView: NSView {
     private var picture: Picture? { didSet { needsDisplay = true } }
     private var task: Task<Void, Never>?
     var fills = false { didSet { image.contentsGravity = fills ? .resizeAspectFill : .resizeAspect; needsLayout = true } }
+    /// The accent colour of a selected row is no background for a logo.
+    var isOnAccent = false { didSet { if isOnAccent != oldValue { needsDisplay = true } } }
     var cornerRadius: CGFloat = 5 { didSet { layer?.cornerRadius = cornerRadius } }
 
     override init(frame: NSRect) {
@@ -124,7 +126,10 @@ final class LogoView: NSView {
     override var wantsUpdateLayer: Bool { true }
     override func updateLayer() {
         let isDark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-        let plate = isDark && picture?.vanishesOnDark == true ? NSColor(white: 0.92, alpha: 1) : !isDark && picture?.vanishesOnLight == true ? NSColor(white: 0.25, alpha: 1) : .quaternarySystemFill
+        let plate: NSColor = if isDark && picture?.vanishesOnDark == true { NSColor(white: 0.92, alpha: 1) }
+            else if !isDark && picture?.vanishesOnLight == true { NSColor(white: 0.25, alpha: 1) }
+            else if isOnAccent && picture != nil { NSColor(white: isDark ? 0.17 : 0.95, alpha: 1) }
+            else { .quaternarySystemFill }
         layer?.backgroundColor = plate.cgColor
     }
 

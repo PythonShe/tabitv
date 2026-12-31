@@ -47,7 +47,10 @@ final class ChannelRowView: NSTableCellView {
     override func accessibilityPerformPress() -> Bool { onPress?(); return onPress != nil }
 
     override var backgroundStyle: NSView.BackgroundStyle {
-        didSet { bar.tint = backgroundStyle == .emphasized ? .white : .controlAccentColor }
+        didSet {
+            bar.tint = backgroundStyle == .emphasized ? .white : .controlAccentColor
+            logo.isOnAccent = backgroundStyle == .emphasized
+        }
     }
 
     func show(_ channel: Channel, programme: Programme?, at now: Date) {
