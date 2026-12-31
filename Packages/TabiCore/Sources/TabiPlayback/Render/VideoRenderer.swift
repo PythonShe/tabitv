@@ -20,6 +20,25 @@ protocol FrameSource: AnyObject, Sendable {
     func overlays(hostTime: CFTimeInterval, pictureSize: CGSize) -> (version: Int, items: [Overlay])
 }
 
+/// How long the display shows one picture. A callback the system left out makes
+/// one step twice as long; taken at its word, the next picture would come early
+/// and the one after it late.
+struct RefreshLength {
+    private var last: CFTimeInterval = 0
+    private var steps: [CFTimeInterval] = []
+    private(set) var length: CFTimeInterval = 1 / 60
+
+    mutating func note(_ time: CFTimeInterval) {
+        defer { last = time }
+        let step = time - last
+        // Slower than any display: the link was paused.
+        guard last > 0, step > 1.0 / 400, step < 0.1 else { return }
+        steps.append(step)
+        if steps.count > 9 { steps.removeFirst() }
+        length = steps.sorted()[steps.count / 2]
+    }
+}
+
 /// Draws finished pictures into a Metal layer, paced by the display.
 ///
 /// The layer always has the shape of the picture, so letterboxing is the
@@ -59,7 +78,7 @@ public final class VideoRenderer: NSObject, CAMetalDisplayLinkDelegate, @uncheck
     private var overlayTextures: [(texture: any MTLTexture, rect: CGRect)] = []
     private var overlayVersion = -1
     private var frameIndex: UInt32 = 0
-    private var lastTimestamp: CFTimeInterval = 0
+    private var refresh = RefreshLength()
     private var _presented = 0
 
     private static let pixelFormat = MTLPixelFormat.bgr10a2Unorm
@@ -163,11 +182,9 @@ public final class VideoRenderer: NSObject, CAMetalDisplayLinkDelegate, @uncheck
     // MARK: Display thread
 
     public func metalDisplayLink(_ link: CAMetalDisplayLink, needsUpdate update: CAMetalDisplayLink.Update) {
-        let interval = lastTimestamp > 0 ? update.targetPresentationTimestamp - lastTimestamp : 1 / 60
-        lastTimestamp = update.targetPresentationTimestamp
-        let half = min(max(interval, 1 / 240), 1 / 30) / 2
+        refresh.note(update.targetPresentationTimestamp)
         let texture = update.drawable.texture
-        guard advance(to: update.targetPresentationTimestamp, halfRefresh: half, size: CGSize(width: texture.width, height: texture.height)),
+        guard advance(to: update.targetPresentationTimestamp, halfRefresh: refresh.length / 2, size: CGSize(width: texture.width, height: texture.height)),
               let commands = gpu.queue.makeCommandBuffer() else { return }
         draw(frame, to: texture, enhance: lock.withLock { enhance }, commands: commands)
         commands.present(update.drawable)

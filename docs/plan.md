@@ -42,6 +42,8 @@ HLS            -> AVPlayer (frame output) --------------/
 - Super resolution doubles a picture in overlapping tiles, on a thread of its
   own. It only supplies the luma, with a quarter of plain interpolation;
   colour comes from the source. Nothing sharpens the picture after it.
+- The length of a refresh is the middle one of the last nine, so a callback
+  the system leaves out moves no picture.
 - One Metal renderer for both paths: deinterlace, enhance, upscale, HDR.
 - AVPlayer handles HLS. When it cannot play a stream, FFmpeg
   takes over.

@@ -1,3 +1,4 @@
+import CoreVideo
 import Foundation
 import Testing
 @testable import TabiPlayback
@@ -208,4 +209,45 @@ import Testing
         for _ in 0 ..< 12 { _ = d.decide(metrics(true, true)) }
         for _ in 0 ..< 20 { #expect(d.decide(metrics(true, true)) == .interpolate) }
     }
+}
+
+@Suite struct RefreshTests {
+    /// 60 pictures a second on 165 refreshes stay for two or three of them,
+    /// also when a callback goes missing now and then.
+    @Test func leftOutRefreshesDoNotMovePictures() {
+        let step = 1.0 / 165
+        func longest(_ missing: Set<Int>) -> (shown: [Int], late: Int) {
+            var refresh = RefreshLength()
+            let queue = FrameQueue(capacity: 100)
+            for i in 0 ..< 60 { queue.append(VideoFrame(pixelBuffer: blank, pts: Double(i) / 60, duration: 1.0 / 60, displayAspect: 1, color: .hd)) }
+            var shown: [Int] = []
+            for k in 0 ..< 160 where !missing.contains(k) {
+                refresh.note(1 + Double(k) * step)
+                if queue.next(at: Double(k) * step, halfRefresh: refresh.length / 2) != nil { shown.append(k) }
+            }
+            return (shown, queue.lateFrames)
+        }
+        let whole = longest([]), gaps = longest([40, 81, 82, 120])
+        #expect(zip(whole.shown.dropFirst(3), whole.shown.dropFirst(4)).allSatisfy { (2 ... 3).contains($1 - $0) })
+        // Only a picture due in the gap itself moves.
+        #expect(Set(whole.shown).symmetricDifference(gaps.shown).allSatisfy { [40, 41, 81, 82, 83, 120, 121].contains($0) })
+        #expect(gaps.late == 0)
+    }
+
+    @Test func aSlowerDisplayIsNoticed() {
+        var refresh = RefreshLength(), time = 1.0
+        for _ in 0 ..< 20 { time += 1.0 / 120; refresh.note(time) }
+        #expect(abs(refresh.length - 1.0 / 120) < 1e-6)
+        time += 5
+        refresh.note(time)
+        #expect(abs(refresh.length - 1.0 / 120) < 1e-6)
+        for _ in 0 ..< 6 { time += 1.0 / 60; refresh.note(time) }
+        #expect(abs(refresh.length - 1.0 / 60) < 1e-6)
+    }
+
+    private let blank: CVPixelBuffer = {
+        var buffer: CVPixelBuffer?
+        CVPixelBufferCreate(nil, 16, 16, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, nil, &buffer)
+        return buffer!
+    }()
 }
