@@ -335,6 +335,30 @@ import Testing
         await stand.close()
     }
 
+    @Test func theGuideKeepsItsSelectionOffScreen() async throws {
+        let stand = try await Stand(Stand.playlist)
+        let session = stand.session
+        session.show(.guide)
+        await stand.settle(1.5)
+        let grid = try #require(stand.find(GuideGridView.self))
+        stand.window.window?.makeFirstResponder(grid)
+        stand.press(124)
+        #expect(grid.accessibilitySelectedChildren()?.count == 1)
+        // The sixth channel has no guide and no column.
+        for _ in 0 ..< 6 { stand.press(124) }
+        await stand.settle(0.3)
+        #expect(grid.accessibilitySelectedChildren()?.count == 1)
+        grid.scroll(CGPoint(x: 0, y: 0))
+        await stand.settle(0.3)
+        let spot = try #require(grid.selected)
+        stand.press(36)
+        // Six steps on, still at the same time, which is now.
+        #expect(spot.column >= 6)
+        #expect(session.now?.channel?.id == grid.channels[spot.column].id)
+        #expect(session.programme.map { $0.start == spot.start } ?? true)
+        await stand.close()
+    }
+
     @Test func arrowsEditTextWhileThereIsText() async throws {
         let stand = try await Stand(Stand.playlist)
         let session = stand.session, window = try #require(stand.window.window)

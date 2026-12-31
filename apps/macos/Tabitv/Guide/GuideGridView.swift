@@ -42,6 +42,11 @@ final class GuideGridView: NSView {
     private var spare: [Cell] = []
     private let nowLine = CALayer()
     private(set) var selected: Spot?
+    /// Presses to the side that came before the next column was read.
+    private var waiting = 0
+    /// The time that steps to the side keep to. Taken from each programme on
+    /// the way, it would slip a little further back every time.
+    private var line = Date.now
     var onOpen: ((Spot, Programme, Channel, CGRect) -> Void)?
     var onPlay: ((Programme, Channel) -> Void)?
 
@@ -99,6 +104,7 @@ final class GuideGridView: NSView {
     func forget() {
         blocks = [:]
         loading = []
+        waiting = 0
         load?.cancel()
         rebuild()
     }
@@ -202,6 +208,9 @@ final class GuideGridView: NSView {
             // Far more than fits on screen, and still bounded.
             if self.blocks.count > 6000 { self.blocks = self.blocks.filter { abs(dayIndex(date(visibleRect.midY)) - $0.key.day) <= 1 } }
             update()
+            let steps = waiting
+            waiting = 0
+            for _ in 0 ..< abs(steps) { move(columns: steps.signum()) }
         }
     }
 
@@ -263,12 +272,16 @@ final class GuideGridView: NSView {
         if event.clickCount == 2 { onPlay?(programme, channels[spot.column]) } else if event.clickCount == 1 { onOpen?(spot, programme, channels[spot.column], cell.frame) }
     }
 
-    private func select(_ spot: Spot?) {
+    private func select(_ spot: Spot?, keepsLine: Bool = false) {
+        waiting = 0
+        if !keepsLine, let spot, let programme = programme(spot) { line = programme.start <= .now && programme.stop > .now ? .now : programme.start.addingTimeInterval(60) }
         let old = selected
         selected = spot
         for s in [old, spot].compactMap(\.self) { cells[s].map(paint) }
-        if let spot, let cell = cells[spot] {
-            scrollToVisible(cell.frame.insetBy(dx: -8, dy: -8).intersection(CGRect(x: cell.frame.minX - 8, y: cell.frame.minY - 8, width: cell.frame.width + 16, height: 160)))
+        if let spot, let programme = programme(spot) {
+            let area = frame(programme, spot.column)
+            scrollToVisible(CGRect(x: area.minX - 8, y: area.minY - 8, width: area.width + 16, height: min(area.height + 16, 160)))
+            if cells[spot] == nil { update() }
             NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
         }
     }
@@ -281,10 +294,12 @@ final class GuideGridView: NSView {
         case 123, 124: move(columns: event.keyCode == 123 ? -1 : 1)
         case 125, 126: move(rows: event.keyCode == 125 ? 1 : -1)
         case 36, 76, 49:
-            guard let selected, let programme = programme(selected), let cell = cells[selected] else { return super.keyDown(with: event) }
+            guard let selected, let programme = programme(selected) else { return super.keyDown(with: event) }
+            // It may have been scrolled away.
+            if cells[selected] == nil { select(selected, keepsLine: true) }
             let channel = channels[selected.column]
             let isPlayable = programme.start <= .now && (programme.stop > .now || channel.keeps(programme))
-            if isPlayable, event.keyCode != 49 { onPlay?(programme, channel) } else { onOpen?(selected, programme, channel, cell.frame) }
+            if isPlayable, event.keyCode != 49 { onPlay?(programme, channel) } else { onOpen?(selected, programme, channel, frame(programme, selected.column)) }
         default: super.keyDown(with: event)
         }
     }
@@ -298,20 +313,25 @@ final class GuideGridView: NSView {
 
     private func move(columns: Int) {
         guard let current = selected else { return select(start()) }
+        guard waiting == 0 else { waiting += columns; return }
         // The neighbour that is on at the same time, past channels whose
         // guide is empty.
-        let time = max(current.start, date(visibleRect.minY)).addingTimeInterval(60), day = dayIndex(time)
+        let time = max(line, date(visibleRect.minY).addingTimeInterval(60)), day = dayIndex(time)
         var column = current.column + columns
         while channels.indices.contains(column) {
             let id = channels[column].id
             let list = (day - 1 ... day + 1).flatMap { blocks[Block(channel: id, day: $0)] ?? [] }
             func distance(_ p: Programme) -> TimeInterval { p.start <= time && p.stop > time ? 0 : abs(p.start.timeIntervalSince(time)) }
-            let found = list.min { distance($0) < distance($1) }
-            if found != nil || blocks[Block(channel: id, day: day)] == nil {
+            // Beside a gap of hours the next channel is the better neighbour.
+            let found = list.min { distance($0) < distance($1) }.flatMap { distance($0) < 3 * 3600 ? $0 : nil }
+            let block = Block(channel: id, day: day)
+            if found != nil || blocks[block] == nil {
                 scrollToVisible(CGRect(x: CGFloat(column) * GuideStyle.columnWidth, y: visibleRect.minY, width: GuideStyle.columnWidth, height: 1))
                 update()
-                // Not read yet: it is now, and the next press gets there.
-                if let found { select(Spot(column: column, start: found.start)) }
+                if let found { select(Spot(column: column, start: found.start), keepsLine: true) } else {
+                    waiting = columns
+                    if !loading.contains(block) { fetch([block]) }
+                }
                 return
             }
             column += columns
