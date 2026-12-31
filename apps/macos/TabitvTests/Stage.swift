@@ -15,12 +15,14 @@ final class Stand {
 
     init(_ source: ((URL) -> Source)? = nil) async throws {
         if NSApp == nil { _ = NSApplication.shared }
-        UserDefaults.standard.removePersistentDomain(forName: Bundle.main.bundleIdentifier ?? "xctest")
-        for key in ["selection", "lastChannel", "volume", "isMuted"] { UserDefaults.standard.removeObject(forKey: key) }
+        // Its own choices, or tests running at the same time would share them.
+        Settings.store = try #require(UserDefaults(suiteName: folder.appending(path: "settings").path))
         Settings.register()
         Settings.isMuted = true
         server = try await Task.detached { try await Provider.start() }.value
         session = Session(catalog: try await Catalog.open(folder))
+        // The window would open with the sizes the last test left.
+        UserDefaults.standard.removePersistentDomain(forName: Bundle.main.bundleIdentifier ?? "xctest")
         window = MainWindowController(session: session)
         window.window?.setContentSize(NSSize(width: 1280, height: 800))
         if let source {

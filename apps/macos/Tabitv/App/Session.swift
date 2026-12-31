@@ -631,7 +631,7 @@ final class Session {
 /// Choices that outlive the app. Never holds an address.
 @MainActor
 enum Settings {
-    private static let store = UserDefaults.standard
+    static var store = UserDefaults.standard
 
     static func register() {
         store.register(defaults: ["volume": 1.0, "enhances": true, "resumesLastChannel": true, "refreshHours": 12, "guideHour": 180.0])
