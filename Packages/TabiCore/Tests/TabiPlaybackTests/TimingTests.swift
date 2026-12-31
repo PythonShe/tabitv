@@ -168,8 +168,16 @@ import Testing
 
     @Test func stillPicturesProveNothing() {
         var d = CadenceDetector()
-        for _ in 0 ..< 30 { #expect(d.decide(metrics(true, true)) == .weave(.current, shift: 0)) }
+        for _ in 0 ..< 30 { #expect(d.decide(metrics(true, true)) == .interpolate) }
         #expect(!d.isFilm)
+    }
+
+    /// Slow motion combs so little that single frames look whole.
+    @Test func slowMotionKeepsAllItsPictures() {
+        var d = CadenceDetector()
+        for i in 0 ..< 60 { #expect(d.decide(metrics(i % 4 != 0, i % 3 == 0)) == .interpolate) }
+        d.reset()
+        for i in 0 ..< 60 { #expect(d.decide(metrics(true, i % 2 == 0)) == .interpolate) }
     }
 
     @Test func filmSurvivesAStillSceneAndEndsAtVideo() {
@@ -184,7 +192,11 @@ import Testing
 
     @Test func thirtyFramePicturesAreWovenWhole() {
         var d = CadenceDetector()
+        for _ in 0 ..< 9 { #expect(d.decide(metrics(true, false)) == .interpolate) }
         for _ in 0 ..< 20 { #expect(d.decide(metrics(true, false)) == .weave(.current, shift: 0)) }
+        // A still moment changes nothing, real interlace does at once.
+        for _ in 0 ..< 20 { #expect(d.decide(metrics(true, true)) == .weave(.current, shift: 0)) }
+        #expect(d.decide(metrics(false, false)) == .interpolate)
         #expect(!d.isFilm)
     }
 }

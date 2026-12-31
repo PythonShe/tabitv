@@ -132,6 +132,8 @@ kernel void deinterlace(texture2d<float, access::read> previous [[texture(0)]],
     float2 change1 = (abs(row<float2>(previous, x, y - 1) - above) + abs(row<float2>(previous, x, y + 1) - below)) * 0.5;
     float2 change2 = (abs(row<float2>(next, x, y - 1) - above) + abs(row<float2>(next, x, y + 1) - below)) * 0.5;
     float2 diff = max(change0 * 0.5, max(change1, change2));
+    // Nothing changed, so the neighbouring fields hold the real line.
+    bool2 isQuiet = diff < 0.99 / 255.0;
 
     float2 b2u = BEFORE(-2), a2u = AFTER(-2), b2d = BEFORE(2), a2d = AFTER(2);
     float2 up = (b2u + a2u) * 0.5 - above, down = (b2d + a2d) * 0.5 - below;
@@ -148,7 +150,7 @@ kernel void deinterlace(texture2d<float, access::read> previous [[texture(0)]],
 #undef BEFORE
 #undef AFTER
     float2 value = select(spatial, temporal, abs(above - below) > change0);
-    value = clamp(value, still - diff, still + diff);
+    value = select(clamp(value, still - diff, still + diff), still, isQuiet);
     output.write(float4(saturate(value), 0, 1), g);
 }
 

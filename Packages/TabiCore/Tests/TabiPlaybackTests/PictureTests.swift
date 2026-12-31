@@ -138,7 +138,7 @@ private func bob(_ woven: [UInt8], keep: Int, width: Int, height: Int) -> [UInt8
         let deinterlacer = try #require(Deinterlacer())
         var out: [VideoFrame] = []
         for i in 0 ..< 6 { out += deinterlacer.process(clip.frame(3, pts: Double(i) * frameTime, duration: frameTime, interlaced: true)) }
-        #expect(out.count == 5)
+        #expect(out.count == 10)
         #expect(out.allSatisfy { psnr(luma($0.pixelBuffer), clip.luma(3)) > 60 })
     }
 

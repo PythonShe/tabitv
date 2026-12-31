@@ -38,6 +38,8 @@ struct CadenceDetector: Sendable {
     /// Frames since the repeated one, while the 3:2 pattern holds.
     private(set) var phase: Int?
     private var overlayMisses = 0
+    /// Both fields of a frame show the same moment, 25 or 30 times a second.
+    private var whole: Match?
 
     var isFilm: Bool { phase != nil }
 
@@ -66,12 +68,25 @@ struct CadenceDetector: Sendable {
             overlayMisses = 0
         } else if let found = findPhase() {
             phase = found
+            whole = nil
             return film(found)
         }
 
-        if sample.currentClean { return .weave(.current, shift: 0) }
-        if sample.previousClean { return .weave(.previous, shift: 0) }
-        return .interpolate
+        // One clean frame proves nothing: slow motion combs too little to be
+        // seen, and weaving it would halve its pictures.
+        if whole.map({ isClean(sample, $0) }) != true { whole = findWhole() }
+        return whole.map { .weave($0, shift: 0) } ?? .interpolate
+    }
+
+    private func isClean(_ sample: Sample, _ match: Match) -> Bool { match == .current ? sample.currentClean : sample.previousClean }
+
+    /// The one weave that was clean for ten frames while the other combed.
+    private func findWhole() -> Match? {
+        let recent = history.suffix(10)
+        guard recent.count == 10 else { return nil }
+        return [Match.current, .previous].first { match in
+            recent.allSatisfy { isClean($0, match) } && recent.count { !isClean($0, match == .current ? .previous : .current) } >= 6
+        }
     }
 
     /// Phase 0 repeats the picture before it. The shifts put the four film
