@@ -1906,6 +1906,38 @@
         }
       }
     },
+    "Smooth Motion" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "動きをなめらかに"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "流畅运动"
+          }
+        }
+      }
+    },
+    "Smooth the motion of film and drama" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "映画やドラマの動きをなめらかにする"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "让电影和电视剧的动作更流畅"
+          }
+        }
+      }
+    },
     "Sources" : {
       "localizations" : {
         "ja" : {

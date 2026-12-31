@@ -208,27 +208,29 @@ final class PlaybackPane: NSViewController {
     private let session: Session
     private let resume = NSButton(checkboxWithTitle: String(localized: "Open the last channel at launch"), target: nil, action: nil)
     private let enhance = NSButton(checkboxWithTitle: String(localized: "Enhance the picture"), target: nil, action: nil)
+    private let smooth = NSButton(checkboxWithTitle: String(localized: "Smooth the motion of film and drama"), target: nil, action: nil)
     private let refresh = NSPopUpButton()
     private static let hours = [3, 6, 12, 24, 72]
 
     init(session: Session) {
         self.session = session
         super.init(nibName: nil, bundle: nil)
-        preferredContentSize = NSSize(width: 640, height: 150)
-        session.observe(self) { [weak self] in if $0 == .state { self?.enhance.state = self?.session.player.enhances == true ? .on : .off } }
+        preferredContentSize = NSSize(width: 640, height: 176)
+        session.observe(self) { [weak self] in if $0 == .state { self?.showPicture() } }
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
     override func loadView() {
-        for button in [resume, enhance] as [NSControl] { button.target = self; button.action = #selector(save) }
+        for button in [resume, enhance, smooth] as [NSControl] { button.target = self; button.action = #selector(save(_:)) }
         for hours in Self.hours { refresh.addItem(withTitle: Duration.seconds(hours * 3600).formatted(.units(allowed: [.days, .hours], width: .wide))) }
         refresh.target = self
-        refresh.action = #selector(save)
+        refresh.action = #selector(save(_:))
         let every = NSTextField(labelWithString: String(localized: "Refresh sources every"))
         refresh.setAccessibilityTitleUIElement(every)
         let grid = NSGridView(views: [
-            [NSGridCell.emptyContentView, resume], [NSGridCell.emptyContentView, enhance], [every, refresh],
+            [NSGridCell.emptyContentView, resume], [NSGridCell.emptyContentView, enhance], [NSGridCell.emptyContentView, smooth],
+            [every, refresh],
         ])
         grid.column(at: 0).xPlacement = .trailing
         grid.rowAlignment = .firstBaseline
@@ -243,13 +245,23 @@ final class PlaybackPane: NSViewController {
     override func viewWillAppear() {
         super.viewWillAppear()
         resume.state = Settings.resumesLastChannel ? .on : .off
-        enhance.state = session.player.enhances ? .on : .off
+        showPicture()
         refresh.selectItem(at: Self.hours.firstIndex(of: Settings.refreshHours) ?? 2)
     }
 
-    @objc private func save() {
-        Settings.resumesLastChannel = resume.state == .on
-        if session.player.enhances != (enhance.state == .on) { session.toggleEnhance() }
-        Settings.refreshHours = Self.hours[max(0, refresh.indexOfSelectedItem)]
+    private func showPicture() {
+        enhance.state = session.player.enhances ? .on : .off
+        smooth.state = session.player.smoothsMotion ? .on : .off
+    }
+
+    /// Saves the one that was changed: a change to the player shows its state
+    /// again, which would undo a second one here.
+    @objc private func save(_ sender: NSControl) {
+        switch sender {
+        case enhance: session.toggleEnhance()
+        case smooth: session.toggleSmoothMotion()
+        case resume: Settings.resumesLastChannel = resume.state == .on
+        default: Settings.refreshHours = Self.hours[max(0, refresh.indexOfSelectedItem)]
+        }
     }
 }

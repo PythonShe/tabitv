@@ -111,6 +111,7 @@ final class Session {
         selection = Settings.selection
         player.setVolume(Settings.volume, muted: Settings.isMuted)
         player.enhances = Settings.enhances
+        player.smoothsMotion = Settings.smoothsMotion
         player.prefersSubtitles = Settings.prefersSubtitles
         player.onEvent = { [weak self] in self?.handle($0) }
         listen()
@@ -540,6 +541,12 @@ final class Session {
         send(.state)
     }
 
+    func toggleSmoothMotion() {
+        player.smoothsMotion.toggle()
+        Settings.smoothsMotion = player.smoothsMotion
+        send(.state)
+    }
+
     func selectSubtitle(_ id: Int?) {
         player.selectSubtitle(id)
         Settings.prefersSubtitles = id != nil
@@ -640,6 +647,7 @@ enum Settings {
     static var volume: Float { get { store.float(forKey: "volume") } set { store.set(newValue, forKey: "volume") } }
     static var isMuted: Bool { get { store.bool(forKey: "isMuted") } set { store.set(newValue, forKey: "isMuted") } }
     static var enhances: Bool { get { store.bool(forKey: "enhances") } set { store.set(newValue, forKey: "enhances") } }
+    static var smoothsMotion: Bool { get { store.bool(forKey: "smoothsMotion") } set { store.set(newValue, forKey: "smoothsMotion") } }
     static var prefersSubtitles: Bool { get { store.bool(forKey: "prefersSubtitles") } set { store.set(newValue, forKey: "prefersSubtitles") } }
     static var resumesLastChannel: Bool { get { store.bool(forKey: "resumesLastChannel") } set { store.set(newValue, forKey: "resumesLastChannel") } }
     static var refreshHours: Int { get { store.integer(forKey: "refreshHours") } set { store.set(newValue, forKey: "refreshHours") } }

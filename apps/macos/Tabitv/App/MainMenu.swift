@@ -57,6 +57,7 @@ enum MainMenu {
             item(String(localized: "Forward 10 Seconds"), #selector(W.skipForward(_:)), right, .command), item(String(localized: "Go to Live"), #selector(W.goLive(_:)), "l"), .separator(), audio, subtitles, .separator(),
             item(String(localized: "Volume Up"), #selector(W.volumeUp(_:)), up), item(String(localized: "Volume Down"), #selector(W.volumeDown(_:)), down), item(String(localized: "Mute"), #selector(W.toggleMute(_:)), "m", [.command, .control]), .separator(),
             item(String(localized: "Picture in Picture"), #selector(W.togglePictureInPicture(_:)), "p", [.command, .control]), item(String(localized: "Enhance Picture"), #selector(W.toggleEnhance(_:)), "e", [.command, .control]),
+            item(String(localized: "Smooth Motion"), #selector(W.toggleSmoothMotion(_:))),
         ])
         _ = add(String(localized: "Channel"), [
             item(String(localized: "Previous Channel"), #selector(W.channelUp(_:)), up, [.command, .option]), item(String(localized: "Next Channel"), #selector(W.channelDown(_:)), down, [.command, .option]),

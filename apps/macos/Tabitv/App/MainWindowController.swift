@@ -391,6 +391,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     @objc func volumeUp(_: Any?) { session.setVolume(min(1, session.player.volume + 0.0625)) }
     @objc func volumeDown(_: Any?) { session.setVolume(max(0, session.player.volume - 0.0625)) }
     @objc func toggleEnhance(_: Any?) { session.toggleEnhance() }
+    @objc func toggleSmoothMotion(_: Any?) { session.toggleSmoothMotion() }
     @objc func togglePictureInPicture(_: Any?) { pip.toggle() }
     @objc func channelUp(_: Any?) { session.step(-1) }
     @objc func channelDown(_: Any?) { session.step(1) }
@@ -463,6 +464,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         case #selector(goLive(_:)): return session.now?.channel != nil && !session.isAtLiveEdge
         case #selector(toggleMute(_:)): item.state = player.isMuted ? .on : .off
         case #selector(toggleEnhance(_:)): item.state = player.enhances ? .on : .off
+        case #selector(toggleSmoothMotion(_:)): item.state = player.smoothsMotion ? .on : .off
         case #selector(togglePictureInPicture(_:)):
             item.title = pip.isActive ? String(localized: "Exit Picture in Picture") : String(localized: "Picture in Picture")
             return isOn

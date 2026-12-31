@@ -397,6 +397,16 @@ private extension MediaPlaybackSnapshot {
         let settings = SettingsWindowController(session: stand.session)
         await stand.settle()
         await stand.shoot("settings", view: settings.window?.contentView?.superview)
+        let tabs = try #require(settings.window?.contentViewController as? NSTabViewController)
+        tabs.selectedTabViewItemIndex = 1
+        await stand.settle()
+        await stand.shoot("settings-playback", view: settings.window?.contentView?.superview)
+        let smooth = try #require(stand.find(NSButton.self, in: tabs.tabViewItems[1].viewController?.view) { $0.action != nil && $0.title.hasPrefix("Smooth") })
+        #expect(smooth.state == .off)
+        smooth.performClick(nil)
+        #expect(stand.session.player.smoothsMotion && Settings.smoothsMotion)
+        stand.session.toggleSmoothMotion()
+        #expect(smooth.state == .off && !Settings.smoothsMotion)
         await stand.close()
     }
 
