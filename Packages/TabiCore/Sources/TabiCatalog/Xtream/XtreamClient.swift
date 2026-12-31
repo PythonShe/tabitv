@@ -62,8 +62,8 @@ struct Loose: Decodable, Sendable {
         else { text = nil }
     }
 
-    var int: Int? { text.flatMap { Int($0) ?? Double($0).map { Int($0) } } }
-    var double: Double? { text.flatMap(Double.init) }
+    var int: Int? { text.flatMap { Int($0) ?? Double($0).flatMap { Int(exactly: $0.rounded(.towardZero)) } } }
+    var double: Double? { text.flatMap(Double.init).flatMap { $0.isFinite && abs($0) < 1e12 ? $0 : nil } }
 }
 
 /// One broken entry must not cost the whole list.
@@ -164,7 +164,8 @@ public struct XtreamClient: Sendable {
 
     private func list<T: Decodable>(_ action: String) async throws -> [T] {
         let data = try await fetch([URLQueryItem(name: "action", value: action)])
-        // A server without this section answers with an object or `false`.
+        // A server without this section answers with an object or `false`, a
+        // broken one with anything. Both mean: nothing to say about it.
         guard let items = try? JSONDecoder().decode([Skipping<T>].self, from: data) else { return [] }
         return items.compactMap(\.value)
     }

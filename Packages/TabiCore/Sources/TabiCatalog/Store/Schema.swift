@@ -17,7 +17,7 @@ enum Schema {
             );
             CREATE TABLE guideChannel (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, sourceID INTEGER NOT NULL REFERENCES source ON DELETE CASCADE,
-                key TEXT NOT NULL, names TEXT NOT NULL, icon TEXT, UNIQUE (sourceID, key)
+                key TEXT NOT NULL, names TEXT NOT NULL, icon TEXT, seenAt INTEGER NOT NULL DEFAULT 0, UNIQUE (sourceID, key)
             );
             -- `key` survives a refresh even when the address changes, so
             -- favorites and history stay with their channel.

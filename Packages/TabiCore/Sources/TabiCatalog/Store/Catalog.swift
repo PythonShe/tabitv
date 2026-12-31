@@ -273,7 +273,7 @@ public final class Catalog: Sendable {
             // counts once.
             results.broadcasts = try SQLRequest<Row>(literal: """
             SELECT p.*, c.guideShift, min(c.id) AS channelID FROM programme p JOIN channel c ON c.guideChannelID = p.guideChannelID AND NOT c.isMissing
-            WHERE p.stop > \(date.unix) AND (\(match("p.fold", contains))) GROUP BY p.guideChannelID, p.start ORDER BY p.start LIMIT \(limit)
+            WHERE p.stop + c.guideShift * 3600 > \(date.unix) AND (\(match("p.fold", contains))) GROUP BY p.guideChannelID, p.start ORDER BY p.start + c.guideShift * 3600 LIMIT \(limit)
             """).fetchAll(db).compactMap { row in
                 guard let channel = try Channel.fetchOne(db, sql: "SELECT \(Channel.columns) FROM channel c WHERE c.id = ?", arguments: [row["channelID"] as Int64]) else { return nil }
                 return .init(channel: channel, programme: Programme(row: row, shift: row["guideShift"]))
@@ -291,13 +291,14 @@ public final class Catalog: Sendable {
         }
     }
 
-    /// The recording of a programme that is over or still running.
-    public func playable(channel id: Int64, programme: Programme, now: Date = .now) async throws -> Playable? {
+    /// The recording of a programme that is over or still running, from
+    /// `offset` seconds into it.
+    public func playable(channel id: Int64, programme: Programme, offset: TimeInterval = 0, now: Date = .now) async throws -> Playable? {
         try await pool.read { db in
             guard let row = try Row.fetchOne(db, sql: "SELECT sourceID, url, headers, catchup FROM channel WHERE id = ?", arguments: [id]),
                   let catchup = JSON.decode(CatchupInfo.self, row["catchup"]), let live = try Self.playable(db, row, section: "live") else { return nil }
             let zone = try String.fetchOne(db, sql: "SELECT timeZone FROM source WHERE id = ?", arguments: [row["sourceID"] as Int64]).flatMap(TimeZone.init(identifier:))
-            guard let text = catchup.url(for: live.url.absoluteString, start: programme.start, stop: programme.stop, now: now, timeZone: zone ?? .current) else { return nil }
+            guard let text = catchup.url(for: live.url.absoluteString, start: programme.start.addingTimeInterval(offset), stop: programme.stop, now: now, timeZone: zone ?? .current) else { return nil }
             return Address.url(text).map { Playable(url: $0, headers: live.headers) }
         }
     }

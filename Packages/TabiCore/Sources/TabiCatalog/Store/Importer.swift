@@ -11,11 +11,21 @@ struct Importer: Sendable {
     let catalog: Catalog
     let source: Source
     private var pool: DatabasePool { catalog.pool }
-    private var generation: Int { source.generation + 1 }
+    private var generation = 0
 
     init(catalog: Catalog, source: Source) {
         self.catalog = catalog
         self.source = source
+    }
+
+    /// A new number for every attempt: rows of one that broke off must not
+    /// pass for current later.
+    private func begun() async throws -> Importer {
+        var next = self
+        next.generation = try await pool.write { [source] db in
+            try Int.fetchOne(db, sql: "UPDATE source SET generation = generation + 1 WHERE id = ? RETURNING generation", arguments: [source.id]) ?? 0
+        }
+        return next
     }
 
     // MARK: Rows
@@ -50,11 +60,13 @@ struct Importer: Sendable {
 
     // MARK: Playlist
 
-    func playlist(_ data: Data) async throws {
+    func playlist(_ data: Data) async throws { try await begun().readPlaylist(data) }
+
+    private func readPlaylist(_ data: Data) async throws {
         if M3UParser.isStream(data) || Self.isTransportStream(data) {
             // The address of one stream is a playlist with one channel.
             try await Self.working { try write(channels: [ChannelRow(key: "stream", name: source.name, url: source.url)], at: 0) }
-            return try await finish(guideURLs: [])
+            return try await finish([.channel, .movie, .series], guideURLs: [])
         }
         let header = try await Self.working { () -> PlaylistHeader in
             var parser = M3UParser(), batch = Batch(), keys = Keys(), positions = (0, 0, 0), count = 0
@@ -90,7 +102,7 @@ struct Importer: Sendable {
             guard count > 0 else { throw CatalogError.empty }
             return parser.header
         }
-        try await finish(guideURLs: header.guideURLs)
+        try await finish([.channel, .movie, .series], guideURLs: header.guideURLs)
     }
 
     static func isTransportStream(_ data: Data) -> Bool {
@@ -130,7 +142,9 @@ struct Importer: Sendable {
 
     // MARK: Xtream
 
-    func xtream(_ client: XtreamClient) async throws {
+    func xtream(_ client: XtreamClient) async throws { try await begun().readXtream(client) }
+
+    private func readXtream(_ client: XtreamClient) async throws {
         let login = try await client.login()
         guard login.isActive, login.expires.map({ $0 > .now }) ?? true else { throw CatalogError.expired }
         try await pool.write { [source] in try $0.execute(sql: "UPDATE source SET timeZone = ? WHERE id = ?", arguments: [login.timeZone, source.id]) }
@@ -176,7 +190,10 @@ struct Importer: Sendable {
             position += part.count
         }
         guard live.count + movies.count + series.count > 0 else { throw CatalogError.empty }
-        try await finish(guideURLs: [client.account.guide.absoluteString])
+        // An empty answer is more often a hiccup than an emptied shelf, and
+        // clearing one would take favorites and resume positions with it.
+        let answered = [(Section.channel, live.isEmpty), (.movie, movies.isEmpty), (.series, series.isEmpty)].filter { !$0.1 }.map(\.0)
+        try await finish(answered, guideURLs: [client.account.guide.absoluteString])
     }
 
     private static func names(_ categories: [XtreamClient.Category]) -> [String: String] {
@@ -192,6 +209,7 @@ struct Importer: Sendable {
     func episodes(of series: Int64, client: XtreamClient) async throws {
         guard let key = try await pool.read({ try String.fetchOne($0, sql: "SELECT key FROM series WHERE id = ?", arguments: [series]) }), let id = Int(key) else { return }
         let items = try await client.episodes(of: id)
+        guard !items.isEmpty else { return }
         try await pool.write { db in
             let generation = (try Int.fetchOne(db, sql: "SELECT max(generation) FROM episode WHERE seriesID = ?", arguments: [series]) ?? 0) + 1
             for (index, item) in items.enumerated() {
@@ -225,8 +243,8 @@ struct Importer: Sendable {
                     if let known = groups[name] { groupID = known } else {
                         groupID = try Int64.fetchOne(db, sql: """
                         INSERT INTO channelGroup (sourceID, name, position) VALUES (?1, ?2, ?3)
-                        ON CONFLICT (sourceID, name) DO UPDATE SET position = CASE WHEN ?4 THEN min(position, ?3) ELSE position END RETURNING id
-                        """, arguments: [source.id, name, position + index, position == 0])
+                        ON CONFLICT (sourceID, name) DO UPDATE SET name = excluded.name RETURNING id
+                        """, arguments: [source.id, name, position + index])
                         groups[name] = groupID
                     }
                 }
@@ -286,21 +304,28 @@ struct Importer: Sendable {
         """).execute(arguments: [series, row.key, row.season, row.number, row.title, row.summary, row.url, row.headers.isEmpty ? nil : JSON.encode(row.headers), row.duration, generation])
     }
 
+    private enum Section { case channel, movie, series }
+
     /// Clears what the source no longer lists. A favorite stays, marked as
     /// missing, because providers drop and restore channels.
-    private func finish(guideURLs: [String]) async throws {
+    private func finish(_ sections: [Section], guideURLs: [String]) async throws {
         try await pool.write { [source, generation] db in
             let old: StatementArguments = [source.id, generation]
-            try db.execute(sql: "DELETE FROM channel WHERE sourceID = ? AND generation < ? AND favoriteAt IS NULL", arguments: old)
-            try db.execute(sql: "UPDATE channel SET isMissing = 1 WHERE sourceID = ? AND generation < ?", arguments: old)
+            if sections.contains(.channel) {
+                try db.execute(sql: "DELETE FROM channel WHERE sourceID = ? AND generation < ? AND favoriteAt IS NULL", arguments: old)
+                try db.execute(sql: "UPDATE channel SET isMissing = 1 WHERE sourceID = ? AND generation < ?", arguments: old)
+            }
             try db.execute(sql: "DELETE FROM channelGroup WHERE sourceID = ? AND id NOT IN (SELECT groupID FROM channel WHERE groupID IS NOT NULL)", arguments: [source.id])
-            try db.execute(sql: "DELETE FROM movie WHERE sourceID = ? AND generation < ?", arguments: old)
-            try db.execute(sql: "DELETE FROM series WHERE sourceID = ? AND generation < ?", arguments: old)
+            try db.execute(sql: """
+            UPDATE channelGroup SET position = coalesce((SELECT min(position) FROM channel WHERE groupID = channelGroup.id AND NOT isMissing), position) WHERE sourceID = ?
+            """, arguments: [source.id])
+            if sections.contains(.movie) { try db.execute(sql: "DELETE FROM movie WHERE sourceID = ? AND generation < ?", arguments: old) }
+            if sections.contains(.series) { try db.execute(sql: "DELETE FROM series WHERE sourceID = ? AND generation < ?", arguments: old) }
             if source.kind != .xtream {
                 try db.execute(sql: "DELETE FROM episode WHERE generation < ? AND seriesID IN (SELECT id FROM series WHERE sourceID = ?)", arguments: [generation, source.id])
             }
-            try db.execute(sql: "UPDATE source SET generation = ?, refreshedAt = ?, problem = NULL, guideURLs = ? WHERE id = ?",
-                           arguments: [generation, Date.now.unix, JSON.encode(guideURLs), source.id])
+            try db.execute(sql: "UPDATE source SET refreshedAt = ?, problem = NULL, guideURLs = ? WHERE id = ?",
+                           arguments: [Date.now.unix, JSON.encode(guideURLs), source.id])
             try GuideMatcher.match(db, source: source.id)
         }
         catalog.send(.channels(source: source.id))
@@ -313,16 +338,19 @@ struct Importer: Sendable {
     /// Keeps past programmes the new guide no longer lists, for catch-up.
     func guide(_ data: Data) async throws {
         let sourceID = source.id
+        // Names of their own: guides of two sources are read side by side.
+        let incoming = "temp.incoming\(sourceID)", incomingChannel = "temp.incomingChannel\(sourceID)", span = "temp.span\(sourceID)"
+        let drop = [incoming, incomingChannel, span].map { "DROP TABLE IF EXISTS \($0);" }.joined()
+        defer { pool.asyncWriteWithoutTransaction { try? $0.execute(sql: drop) } }
         let count = try await Self.working { [pool] in
             // A temporary table lives on the one writing connection and is
             // out of the way of every reader.
             try pool.writeWithoutTransaction { db in
                 try db.execute(sql: """
-                DROP TABLE IF EXISTS temp.incoming;
-                CREATE TEMP TABLE incoming (channel TEXT NOT NULL, start INTEGER NOT NULL, stop INTEGER, title TEXT NOT NULL, fold TEXT NOT NULL,
+                \(drop)
+                CREATE TABLE \(incoming) (channel TEXT NOT NULL, start INTEGER NOT NULL, stop INTEGER, title TEXT NOT NULL, fold TEXT NOT NULL,
                     subtitle TEXT, summary TEXT, genre INTEGER, marks INTEGER NOT NULL, PRIMARY KEY (channel, start)) WITHOUT ROWID;
-                DROP TABLE IF EXISTS temp.incomingChannel;
-                CREATE TEMP TABLE incomingChannel (key TEXT PRIMARY KEY, names TEXT NOT NULL, icon TEXT);
+                CREATE TABLE \(incomingChannel) (key TEXT PRIMARY KEY, names TEXT NOT NULL, icon TEXT);
                 """)
             }
             var programmes: [GuideProgramme] = [], channels: [GuideChannel] = [], count = 0
@@ -330,9 +358,9 @@ struct Importer: Sendable {
                 try Task.checkCancellation()
                 let rows = programmes.map { ($0, Folding.fold($0.title)) }
                 try pool.write { db in
-                    let channel = try db.cachedStatement(sql: "INSERT OR IGNORE INTO temp.incomingChannel VALUES (?, ?, ?)")
+                    let channel = try db.cachedStatement(sql: "INSERT OR IGNORE INTO \(incomingChannel) VALUES (?, ?, ?)")
                     for item in channels { try channel.execute(arguments: [item.id, JSON.encode(item.names), item.icon]) }
-                    let programme = try db.cachedStatement(sql: "INSERT OR REPLACE INTO temp.incoming VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+                    let programme = try db.cachedStatement(sql: "INSERT OR REPLACE INTO \(incoming) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
                     for (item, fold) in rows {
                         try programme.execute(arguments: [item.channel, item.start.unix, item.stop?.unix, item.title, fold, item.subtitle, item.summary, item.genre?.rawValue, item.marks.rawValue])
                     }
@@ -354,25 +382,25 @@ struct Importer: Sendable {
         guard count > 0 else { throw CatalogError.empty }
         try await pool.write { db in
             try db.execute(sql: """
-            INSERT INTO guideChannel (sourceID, key, names, icon)
-            SELECT ?1, key, names, icon FROM temp.incomingChannel WHERE true ON CONFLICT (sourceID, key) DO UPDATE SET names = excluded.names, icon = excluded.icon
-            """, arguments: [sourceID])
+            INSERT INTO guideChannel (sourceID, key, names, icon, seenAt)
+            SELECT ?1, key, names, icon, ?2 FROM \(incomingChannel) WHERE true
+            ON CONFLICT (sourceID, key) DO UPDATE SET names = excluded.names, icon = excluded.icon, seenAt = excluded.seenAt
+            """, arguments: [sourceID, Date.now.unix])
             // Some guides list programmes for channels they never declare.
-            try db.execute(sql: "INSERT OR IGNORE INTO guideChannel (sourceID, key, names) SELECT DISTINCT ?, channel, '[]' FROM temp.incoming", arguments: [sourceID])
+            try db.execute(sql: "INSERT OR IGNORE INTO guideChannel (sourceID, key, names, seenAt) SELECT DISTINCT ?, channel, '[]', ? FROM \(incoming)", arguments: [sourceID, Date.now.unix])
             try GuideMatcher.match(db, source: sourceID)
             try db.execute(sql: """
-            CREATE TEMP TABLE span AS SELECT g.id AS id, i.channel AS channel, min(i.start) AS first FROM temp.incoming i JOIN guideChannel g ON g.sourceID = ?1 AND g.key = i.channel GROUP BY i.channel;
+            CREATE TABLE \(span) AS SELECT g.id AS id, i.channel AS channel, min(i.start) AS first FROM \(incoming) i JOIN guideChannel g ON g.sourceID = ?1 AND g.key = i.channel GROUP BY i.channel;
             """, arguments: [sourceID])
-            try db.execute(sql: "DELETE FROM programme WHERE EXISTS (SELECT 1 FROM temp.span s WHERE s.id = guideChannelID AND start >= s.first)")
+            try db.execute(sql: "DELETE FROM programme WHERE EXISTS (SELECT 1 FROM \(span) s WHERE s.id = guideChannelID AND start >= s.first)")
             // An open end lasts until the next programme, and overlaps are cut.
             try db.execute(sql: """
             INSERT OR REPLACE INTO programme (guideChannelID, start, stop, isOpen, title, fold, subtitle, summary, genre, marks)
             SELECT s.id, i.start, CASE WHEN i.stop IS NULL THEN coalesce(i.next, i.start + 7200) ELSE min(i.stop, coalesce(i.next, i.stop)) END, i.stop IS NULL, i.title, i.fold, i.subtitle, i.summary, i.genre, i.marks
-            FROM (SELECT *, lead(start) OVER (PARTITION BY channel ORDER BY start) AS next FROM temp.incoming) i JOIN temp.span s ON s.channel = i.channel
+            FROM (SELECT *, lead(start) OVER (PARTITION BY channel ORDER BY start) AS next FROM \(incoming)) i JOIN \(span) s ON s.channel = i.channel
             """)
-            try db.execute(sql: "UPDATE programme SET stop = s.first FROM temp.span s WHERE s.id = guideChannelID AND start < s.first AND stop > s.first")
+            try db.execute(sql: "UPDATE programme SET stop = s.first FROM \(span) s WHERE s.id = guideChannelID AND start < s.first AND stop > s.first")
             try db.execute(sql: "DELETE FROM programme WHERE stop < ? AND guideChannelID IN (SELECT id FROM guideChannel WHERE sourceID = ?)", arguments: [Date.now.unix - 14 * 86400, sourceID])
-            try db.execute(sql: "DROP TABLE temp.span; DROP TABLE temp.incoming; DROP TABLE temp.incomingChannel")
             try db.execute(sql: "UPDATE source SET guideRefreshedAt = ? WHERE id = ?", arguments: [Date.now.unix, sourceID])
         }
         catalog.send(.guide(source: sourceID))
@@ -384,7 +412,7 @@ struct Importer: Sendable {
 enum GuideMatcher {
     static func match(_ db: Database, source: Int64) throws {
         var byID: [String: Int64] = [:], byName: [String: Int64] = [:], byShortName: [String: Int64] = [:], byNetwork: [String: Int64] = [:], numbers: [Int64: Int] = [:]
-        for row in try Row.fetchAll(db, sql: "SELECT id, key, names FROM guideChannel WHERE sourceID = ? ORDER BY id", arguments: [source]) {
+        for row in try Row.fetchAll(db, sql: "SELECT id, key, names FROM guideChannel WHERE sourceID = ? ORDER BY seenAt DESC, id", arguments: [source]) {
             let id: Int64 = row["id"], key: String = row["key"]
             byID[key.lowercased()] = id
             for name in JSON.decode([String].self, row["names"]) ?? [] {

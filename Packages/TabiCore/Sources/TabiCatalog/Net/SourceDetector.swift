@@ -60,30 +60,11 @@ public struct SourceDetector: Sendable {
 
     private func isPlaylist(_ url: URL) async throws -> Bool {
         // Only the beginning is read: the address may be an endless stream.
-        var request = URLRequest(url: url, timeoutInterval: 20)
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-        do {
-            let (bytes, response) = try await session.bytes(for: request)
-            defer { bytes.task.cancel() }
-            switch (response as? HTTPURLResponse)?.statusCode ?? 200 {
-            case 200 ..< 300: break
-            case 401, 403: throw CatalogError.wrongLogin
-            case 404, 410: throw CatalogError.notFound
-            case let status: throw CatalogError.server(status)
-            }
-            var head = Data()
-            for try await byte in bytes {
-                head.append(byte)
-                if head.count >= 1024 { break }
-            }
-            if head.starts(with: [0x1F, 0x8B]) { return true }
-            // A bare transport stream works as a channel of its own.
-            if Importer.isTransportStream(head) { return true }
-            let text = String(decoding: head, as: UTF8.self)
-            return text.contains("#EXTM3U") || text.contains("#EXTINF") || M3UParser.isStream(head)
-        } catch let error as URLError {
-            throw CatalogError.from(error)
-        }
+        let head = try await downloader.head(of: url)
+        // A bare transport stream works as a channel of its own.
+        if head.starts(with: [0x1F, 0x8B]) || Importer.isTransportStream(head) { return true }
+        let text = String(decoding: head, as: UTF8.self)
+        return text.contains("#EXTM3U") || text.contains("#EXTINF") || M3UParser.isStream(head)
     }
 
     private func isXtream(_ url: URL) async throws -> Bool {

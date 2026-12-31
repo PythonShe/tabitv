@@ -82,10 +82,11 @@ public enum Folding {
     /// playlist to a guide.
     public static func channelKey(_ name: String) -> String {
         var key = name
-        // Quality and status notes: "(1080p)", "[Not 24/7]", "【HD】".
+        // Quality and status notes: "(1080p)", "[Not 24/7]", "【HD】". Not
+        // 4K or 8K: those are channels of their own in Japan.
         key = key.replacing(/[\(\[（【［][^\)\]）】］]*[\)\]）】］]/, with: "")
         key = fold(key)
-        key = key.replacing(/(fhd|uhd|hd|sd|4k|8k|hevc|h265|h264|1080[pi]?|720p|576[pi]?|480[pi]?)+$/, with: "")
+        key = key.replacing(/(fhd|uhd|hd|sd|hevc|h265|h264|1080[pi]?|720p|576[pi]?|480[pi]?)+$/, with: "")
         return key.isEmpty ? fold(name) : key
     }
 

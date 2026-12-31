@@ -22,9 +22,11 @@ public actor Refresher {
     }
 
     /// Joins a refresh that is already running.
-    public func refresh(_ id: Int64) async throws {
+    public func refresh(_ id: Int64) async throws { try await refresh(id, onlyGuide: false) }
+
+    private func refresh(_ id: Int64, onlyGuide: Bool) async throws {
         if let task = running[id] { return try await task.value }
-        let task = Task { try await self.run(id) }
+        let task = Task { try await self.run(id, onlyGuide: onlyGuide) }
         running[id] = task
         activity.insert(id)
         onActivity?(activity)
@@ -41,17 +43,24 @@ public actor Refresher {
     /// Refreshes what is older than the interval. Failures are noted on the
     /// source and tried again next time.
     public func refreshDue(interval: TimeInterval = Refresher.interval, now: Date = .now) async {
-        let due = ((try? await catalog.sources()) ?? []).filter { source in
-            let oldest = min(source.refreshedAt ?? .distantPast, source.guideURLs.isEmpty && source.customGuideURL == nil ? .distantFuture : source.guideRefreshedAt ?? .distantPast)
-            return now.timeIntervalSince(oldest) >= interval
+        func isDue(_ date: Date?) -> Bool { now.timeIntervalSince(date ?? .distantPast) >= interval }
+        let sources = (try? await catalog.sources()) ?? []
+        await withTaskGroup { group in
+            for source in sources {
+                let hasGuide = source.customGuideURL != nil || !source.guideURLs.isEmpty
+                if isDue(source.refreshedAt) {
+                    group.addTask { try? await self.refresh(source.id) }
+                } else if hasGuide, isDue(source.guideRefreshedAt) {
+                    group.addTask { try? await self.refresh(source.id, onlyGuide: true) }
+                }
+            }
         }
-        await withTaskGroup { group in for source in due { group.addTask { try? await self.refresh(source.id) } } }
     }
 
-    private func run(_ id: Int64) async throws {
+    private func run(_ id: Int64, onlyGuide: Bool) async throws {
         guard let source = try await catalog.source(id) else { return }
         let importer = Importer(catalog: catalog, source: source), downloader = Downloader(session: session)
-        do {
+        if !onlyGuide { do {
             if let account = source.account {
                 try await importer.xtream(XtreamClient(account: account, session: session))
             } else {
@@ -60,18 +69,23 @@ public actor Refresher {
         } catch {
             try? await note(error, id)
             throw error
-        }
+        } }
         guard let updated = try await catalog.source(id) else { return }
         let addresses = updated.customGuideURL.map { [$0] } ?? updated.guideURLs
         // The channels are there; a guide that fails is not worth an error.
         for address in addresses {
             try Task.checkCancellation()
             guard let url = Address.url(address), let data = try? await downloader.data(from: url, headers: [:]) else { continue }
-            try? await Importer(catalog: catalog, source: updated).guide(data)
+            do { try await Importer(catalog: catalog, source: updated).guide(data) } catch is CatalogError {
+                // It answered, with nothing in it. Asking again at every
+                // chance would not change that.
+                try? await catalog.pool.write { try $0.execute(sql: "UPDATE source SET guideRefreshedAt = ? WHERE id = ?", arguments: [Date.now.unix, id]) }
+            }
         }
     }
 
-    private func load(_ source: Source, _ downloader: Downloader) async throws -> Data {
+    /// Off the actor: a file may be on a sleeping server.
+    @concurrent private nonisolated func load(_ source: Source, _ downloader: Downloader) async throws -> Data {
         if source.kind == .file, let bookmark = source.bookmark {
             var isStale = false
             let options: URL.BookmarkResolutionOptions
@@ -86,6 +100,12 @@ public actor Refresher {
             do { return try Data(contentsOf: url) } catch { throw CatalogError.notFound }
         }
         guard let url = Address.url(source.url) else { throw CatalogError.notFound }
+        // A bare address may be one endless stream, which never finishes
+        // downloading.
+        if !["m3u", "m3u8", "php", "gz", "txt"].contains(url.pathExtension.lowercased()), !url.isFileURL {
+            let head = try await downloader.head(of: url)
+            if Importer.isTransportStream(head) { return head }
+        }
         return try XMLTVParser.unpacked(try await downloader.data(from: url, headers: [:]))
     }
 

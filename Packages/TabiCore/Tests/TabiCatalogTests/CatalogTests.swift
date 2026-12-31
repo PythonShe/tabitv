@@ -46,7 +46,7 @@ import Testing
         let server = try await Server { _, _ in .init() }
         let root = server.root.absoluteString
         server.answer { path, _ in path == "/guide" ? .init(Self.guide(.now)) : .init(Self.playlist.replacing("GUIDE", with: root + "/guide")) }
-        let source = try await catalog.add(Source(kind: .playlist, name: "s", url: root + "/list"))
+        let source = try await catalog.add(Source(kind: .playlist, name: "s", url: root + "/list.m3u"))
         let refresher = Refresher(catalog: catalog)
         try await refresher.refresh(source.id)
         return (server, source, refresher)
@@ -119,7 +119,7 @@ import Testing
     @Test func aFailedRefreshKeepsTheChannels() async throws {
         let box = try Box(), catalog = box.catalog
         let (server, source, refresher) = try await imported(catalog)
-        for (answer, problem) in [(Server.Answer(status: 503), Source.Problem.server), (.init(status: 403), .wrongLogin), (.init("<html></html>"), .notAPlaylist), (.init("#EXTM3U\n"), .empty)] {
+        for (answer, problem) in [(Server.Answer(status: 503), Source.Problem.server), (.init(status: 403), .wrongLogin), (.init("<!DOCTYPE html PUBLIC \"-//W3C//DTD\" \"http://www.w3.org/x.dtd\">\n<html xmlns=\"http://www.w3.org/1999/xhtml\">\n<a href=\"http://h/\">Suspended</a>"), .notAPlaylist), (.init("#EXTM3U\n"), .empty)] {
             server.answer { _, _ in answer }
             await #expect(throws: CatalogError.self) { try await refresher.refresh(source.id) }
             #expect(try await catalog.source(source.id)?.problem == problem)
@@ -210,6 +210,66 @@ import Testing
         #expect(!dumped.contains("secret"))
     }
 
+    /// Both write through the one writing connection, batch by batch.
+    @Test func guidesOfTwoSourcesDoNotMix() async throws {
+        let box = try Box(), catalog = box.catalog
+        func big(_ title: String) -> Data {
+            let rows = (0 ..< 6000).map { "<programme channel=\"c\" start=\"\(Self.stamp(Date(timeIntervalSince1970: 1_800_000_000 + Double($0) * 60)))\"><title>\(title)</title></programme>" }
+            return Data("<tv><channel id=\"c\"><display-name>C</display-name></channel>\(rows.joined())</tv>".utf8)
+        }
+        let a = try await catalog.add(Source(kind: .playlist, name: "a", url: "http://a")), b = try await catalog.add(Source(kind: .playlist, name: "b", url: "http://b"))
+        async let first: Void = Importer(catalog: catalog, source: a).guide(big("A"))
+        async let second: Void = Importer(catalog: catalog, source: b).guide(big("B"))
+        _ = try await (first, second)
+        for (source, title) in [(a, "A"), (b, "B")] {
+            let titles = try await catalog.pool.read {
+                try String.fetchAll($0, sql: "SELECT p.title FROM programme p JOIN guideChannel g ON g.id = p.guideChannelID WHERE g.sourceID = ?", arguments: [source.id])
+            }
+            #expect(titles.count == 6000 && Set(titles) == [title])
+        }
+    }
+
+    @Test func rowsOfABrokenOffImportDoNotLinger() async throws {
+        let box = try Box(), catalog = box.catalog
+        let source = try await catalog.add(Source(kind: .playlist, name: "a", url: "http://a"))
+        func list(_ names: [String]) -> Data { Data(("#EXTM3U\n" + names.map { "#EXTINF:-1 group-title=\"\($0.first!)\",\($0)\nhttp://h/\($0)\n" }.joined()).utf8) }
+        try await Importer(catalog: catalog, source: source).playlist(list(["A1", "B1"]))
+        let many = Task { try await Importer(catalog: catalog, source: source).playlist(list(["X0"] + (0 ..< 200_000).map { "Y\($0)" })) }
+        while try await catalog.channels(in: .all).count < 3 { try await Task.sleep(for: .milliseconds(2)) }
+        many.cancel()
+        await #expect(throws: CancellationError.self) { try await many.value }
+        // The provider also moved its groups.
+        try await Importer(catalog: catalog, source: source).playlist(list(["B1", "A1"]))
+        #expect(try await catalog.channels(in: .all).map(\.name) == ["B1", "A1"])
+        #expect(try await catalog.groups().map(\.name) == ["B", "A"])
+    }
+
+    @Test func nonsenseNumbersDoNoHarm() async throws {
+        let box = try Box(), catalog = box.catalog
+        let source = try await catalog.add(Source(kind: .playlist, name: "a", url: "http://a"))
+        let list = ["inf", "nan", "1e300", "-9"].map { "#EXTINF:-1 tvg-id=\"nhk.jp\" tvg-shift=\"\($0)\" catchup=\"shift\" catchup-correction=\"\($0)\" catchup-days=\"99999999\",\($0)\nhttp://h/\($0)\n" }
+        try await Importer(catalog: catalog, source: source).playlist(Data(("#EXTM3U url-tvg=\"file:///etc/hosts\"\n" + list.joined()).utf8))
+        #expect(try await catalog.source(source.id)?.guideURLs == [])
+        try await Importer(catalog: catalog, source: source).guide(Data(Self.guide(.now).utf8))
+        let channels = try await catalog.channels(in: .all)
+        #expect(channels.count == 4)
+        let on = try await catalog.nowAndNext(channels.map(\.id))
+        #expect(on[channels[0].id]?.now?.title == "大河ドラマ")
+        // Nine hours earlier it is long over there, also for the search.
+        #expect(on[channels[3].id]?.now == nil)
+        _ = try await catalog.playable(channel: channels[3].id, programme: #require(on[channels[0].id]?.now))
+    }
+
+    @Test func aRenamedGuideChannelTakesOver() async throws {
+        let box = try Box(), catalog = box.catalog
+        let (_, source, _) = try await imported(catalog)
+        let current = try #require(try await catalog.source(source.id))
+        try await catalog.pool.write { try $0.execute(sql: "UPDATE guideChannel SET seenAt = seenAt - 100") }
+        try await Importer(catalog: catalog, source: current).guide(Data(Self.guide(.now, title: "x").replacing("\"4\"", with: "\"new4\"").replacing("プロ野球", with: "相撲").utf8))
+        let channel = try await catalog.channels(in: .all)[1]
+        #expect(try await catalog.nowAndNext([channel.id])[channel.id]?.now?.title == "相撲")
+    }
+
     @Test func changesAreAnnounced() async throws {
         let box = try Box(), catalog = box.catalog
         let changes = catalog.changes()
@@ -271,6 +331,59 @@ import Testing
         let start = Date(timeIntervalSince1970: 1_798_700_400)
         let programme = Programme(row: ["start": start.unix, "stop": start.unix + 3600, "isOpen": false, "title": "t", "marks": 0], shift: 0)
         #expect(try await catalog.playable(channel: channels[0].id, programme: programme)?.url.absoluteString == root + "/timeshift/u%20ser/p+w%2Fd/60/2026-12-31:16-00/10.ts")
+    }
+
+    /// A panel in trouble must not cost resume positions.
+    @Test func brokenAnswersKeepWhatIsThere() async throws {
+        let box = try Box(), catalog = box.catalog
+        let server = try await Server(Self.panel)
+        let source = try await catalog.add(Source(kind: .xtream, name: "x", url: server.root.absoluteString, username: "u ser", password: "p+w/d"))
+        let refresher = Refresher(catalog: catalog)
+        try await refresher.refresh(source.id)
+        let film = try #require(try await catalog.movies().first), series = try #require(try await catalog.series().first)
+        try await catalog.setProgress(.movie(film.id), position: 600, duration: 7200)
+        let episode = try #require(try await refresher.episodes(of: series).first)
+        try await catalog.setProgress(.episode(episode.id), position: 600, duration: 7200)
+        server.answer { path, q in
+            switch q["action"] {
+            case "get_vod_streams": .init("[{\"name\":\"Fil")
+            case "get_series": .init("<html>busy</html>")
+            case "get_series_info": .init("{}")
+            case "get_live_streams": .init(#"[{"num":1e300,"name":"NHK","stream_id":"nan"},{"num":1,"name":"NHK","stream_id":"10"}]"#)
+            default: Self.panel(path, q)
+            }
+        }
+        try await refresher.refresh(source.id)
+        #expect(try await catalog.channels(in: .all).map(\.name) == ["NHK"])
+        #expect(try await catalog.movies().first?.resume == 600)
+        try await catalog.pool.write { try $0.execute(sql: "UPDATE series SET episodesAt = 0") }
+        #expect(try await refresher.episodes(of: series).first?.resume == 600)
+    }
+
+    /// The stream never ends, so nothing may wait for it.
+    @Test(.timeLimit(.minutes(1))) func oneStreamIsAChannelOfItsOwn() async throws {
+        let box = try Box(), catalog = box.catalog
+        var packet = Data(count: 188)
+        packet[0] = 0x47
+        let body = (0 ..< 40).reduce(into: Data()) { data, _ in data += packet }
+        let server = try await Server { _, _ in .init(data: body) }
+        let address = server.root.absoluteString + "/play/tv"
+        guard case .source(let found) = try await SourceDetector().detect(address) else { Issue.record("not found"); return }
+        let source = try await catalog.add(found)
+        try await Refresher(catalog: catalog).refresh(source.id)
+        let channel = try #require(try await catalog.channels(in: .all).first)
+        #expect(try await catalog.playable(channel: channel.id)?.url.absoluteString == address)
+    }
+
+    @Test func anEmptyGuideDoesNotKeepTheSourceDue() async throws {
+        let box = try Box(), catalog = box.catalog
+        let server = try await Server(Self.panel)
+        let source = try await catalog.add(Source(kind: .xtream, name: "x", url: server.root.absoluteString, username: "u ser", password: "p+w/d"))
+        let refresher = Refresher(catalog: catalog)
+        try await refresher.refresh(source.id)
+        let count = server.requests.count
+        await refresher.refreshDue()
+        #expect(server.requests.count == count)
     }
 
     @Test func aWrongLoginIsNoted() async throws {

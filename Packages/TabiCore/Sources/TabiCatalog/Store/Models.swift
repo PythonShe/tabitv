@@ -20,7 +20,6 @@ public struct Source: Sendable, Identifiable, Equatable, CustomStringConvertible
     public internal(set) var refreshedAt: Date?
     public internal(set) var guideRefreshedAt: Date?
     public internal(set) var problem: Problem?
-    var generation = 0
 
     /// Why the last refresh failed. The previous channels stay usable.
     public enum Problem: String, Sendable { case offline, unreachable, wrongLogin, expired, notFound, server, notAPlaylist, empty }
@@ -59,7 +58,6 @@ extension Source: FetchableRecord {
         refreshedAt = (row["refreshedAt"] as Int64?).map(Date.init(unix:))
         guideRefreshedAt = (row["guideRefreshedAt"] as Int64?).map(Date.init(unix:))
         problem = (row["problem"] as String?).flatMap(Problem.init(rawValue:))
-        generation = row["generation"]
     }
 }
 

@@ -71,11 +71,12 @@ public struct M3UParser {
                     }
                     continue
                 }
-                guard hasInfo || sawHeader || line.contains("://") else { continue }
+                // Error pages are full of addresses, but not at the start.
+                guard hasInfo || sawHeader || Self.startsWithScheme(line) else { continue }
                 current.url = address(line, &current)
                 if current.group == nil { current.group = groupLine }
                 if current.name.isEmpty { current.name = current.guideName ?? URL(string: current.url)?.lastPathComponent ?? current.url }
-                if current.url.contains("://") {
+                if Self.startsWithScheme(current.url) {
                     try entry(current)
                     count += 1
                 }
@@ -85,6 +86,15 @@ public struct M3UParser {
         }
         return sawHeader || count > 0
     }
+
+    private static func startsWithScheme(_ line: String) -> Bool {
+        guard let colon = line.utf8.firstIndex(of: 0x3A), colon > line.startIndex, line[colon...].hasPrefix("://") else { return false }
+        return line[..<colon].utf8.allSatisfy { (0x41 ... 0x5A).contains($0) || (0x61 ... 0x7A).contains($0) || (0x30 ... 0x39).contains($0) || $0 == 0x2B || $0 == 0x2D || $0 == 0x2E }
+    }
+
+    /// Hours to move times by. Nobody means more than two days, and a
+    /// nonsense value must not reach date arithmetic.
+    private static func hours(_ text: String?) -> Double? { text.flatMap(Double.init).flatMap { abs($0) <= 48 ? $0 : nil } }
 
     /// True for the text of a single HLS stream, which people also paste.
     public static func isStream(_ data: Data) -> Bool {
@@ -109,14 +119,15 @@ public struct M3UParser {
         var start = 0
         while start < end, bytes[start] <= 0x20 { start += 1 }
         let line = UnsafeRawBufferPointer(rebasing: bytes[start ..< end])
-        if encoding == .utf8 { return String(decoding: line, as: UTF8.self) }
-        return String(data: Data(line), encoding: encoding)
+        // Line by line, so that one damaged name does not garble the rest.
+        if let text = String(validating: line, as: UTF8.self) { return text }
+        return encoding == .utf8 ? String(decoding: line, as: UTF8.self) : String(data: Data(line), encoding: encoding)
     }
 
     private mutating func readHeader(_ line: String) {
         let (attributes, _) = Self.attributes(line)
         let guide = attributes["url-tvg"] ?? attributes["x-tvg-url"] ?? attributes["tvg-url"] ?? ""
-        header.guideURLs += guide.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { $0.contains("://") }
+        header.guideURLs += guide.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { $0.lowercased().hasPrefix("http://") || $0.lowercased().hasPrefix("https://") }
         header.catchup = Self.catchup(attributes, inheriting: nil)
     }
 
@@ -131,7 +142,7 @@ public struct M3UParser {
         entry.group = value("group-title")?.split(separator: ";").first.map(String.init)
         entry.number = (value("tvg-chno") ?? value("channel-number")).flatMap { Int($0) }
         entry.isRadio = value("radio") == "true"
-        entry.guideShift = value("tvg-shift").flatMap(Double.init) ?? 0
+        entry.guideShift = Self.hours(value("tvg-shift")) ?? 0
         if let agent = value("http-user-agent") ?? value("user-agent") { entry.headers["User-Agent"] = agent }
         if let referrer = value("http-referrer") ?? value("http-referer") { entry.headers["Referer"] = referrer }
         entry.catchup = Self.catchup(attributes, inheriting: header.catchup)
@@ -208,7 +219,7 @@ public struct M3UParser {
         let mode = attributes["catchup"] ?? attributes["catchup-type"] ?? (attributes["timeshift"] != nil ? "shift" : nil)
         guard let mode = mode.flatMap(CatchupInfo.Mode.init(name:)) ?? header?.mode else { return nil }
         let days = (attributes["catchup-days"] ?? attributes["timeshift"] ?? attributes["tvg-rec"]).flatMap(Int.init)
-        return CatchupInfo(mode: mode, template: attributes["catchup-source"] ?? header?.template, days: days ?? header?.days ?? 7,
-                           correction: attributes["catchup-correction"].flatMap(Double.init) ?? header?.correction ?? 0)
+        return CatchupInfo(mode: mode, template: attributes["catchup-source"] ?? header?.template, days: min(365, max(1, days ?? header?.days ?? 7)),
+                           correction: hours(attributes["catchup-correction"]) ?? header?.correction ?? 0)
     }
 }

@@ -46,6 +46,7 @@ import Testing
         #expect(Folding.channelKey("フジテレビ HD") == Folding.channelKey("フジテレビ"))
         #expect(Folding.channelKeyWithoutNumber(Folding.channelKey("ＢＳフジ・181")) == Folding.channelKey("BSフジ"))
         #expect(Folding.channelKeyWithoutNumber(Folding.channelKey("BSフジ")) == nil)
+        #expect(Folding.channelKey("NHK BS") != Folding.channelKey("NHK BS4K"))
     }
 }
 
@@ -125,6 +126,13 @@ import Testing
             #expect(r.entries.first?.name == "日本テレビ", "\(encoding)")
             #expect(r.entries.first?.group == "地上波")
         }
+    }
+
+    @Test func oneDamagedNameDoesNotGarbleTheRest() {
+        var data = Data("#EXTM3U\n#EXTINF:-1,日本テレビ\nhttp://h/1\n#EXTINF:-1,".utf8)
+        data += Data("放送".utf8).dropLast() + Data("\nhttp://h/2\n#EXTINF:-1,テレビ朝日\nhttp://h/3\n".utf8)
+        let names = parse(data).entries.map(\.name)
+        #expect(names.count == 3 && names[0] == "日本テレビ" && names[2] == "テレビ朝日")
     }
 
     @Test func survivesDamage() {

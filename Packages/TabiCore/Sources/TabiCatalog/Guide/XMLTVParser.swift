@@ -39,7 +39,7 @@ public final class XMLTVParser: NSObject, XMLParserDelegate {
     ///   in the middle still counts for what it had.
     @discardableResult
     public func parse(_ data: Data) throws -> Bool {
-        let data = try Self.unpacked(data)
+        let data = try Self.unpacked(data, allowsPartial: true)
         guard data.prefix(4096).contains(0x3C) else { return false }
         let parser = XMLParser(data: data)
         self.parser = parser
@@ -53,8 +53,13 @@ public final class XMLTVParser: NSObject, XMLParserDelegate {
 
     private var seen = false
 
+    /// A small file can claim to be terabytes.
+    private static let maxUnpacked = 1 << 30
+
     /// Guides usually come gzipped, whatever the server says about it.
-    static func unpacked(_ data: Data) throws -> Data {
+    ///
+    /// - Parameter allowsPartial: keep the beginning of a cut-off file.
+    static func unpacked(_ data: Data, allowsPartial: Bool = false) throws -> Data {
         guard data.count > 18, data[data.startIndex] == 0x1F, data[data.startIndex + 1] == 0x8B else { return data }
         let bytes = data
         var offset = 10
@@ -68,14 +73,17 @@ public final class XMLTVParser: NSObject, XMLParserDelegate {
         if flags & 2 != 0 { offset += 2 }
         guard offset < bytes.count else { return data }
         var out = Data()
-        let filter = try OutputFilter(.decompress, using: .zlib) { if let part = $0 { out.append(part) } }
+        let filter = try OutputFilter(.decompress, using: .zlib) { part in
+            if let part { out.append(part) }
+            if out.count > maxUnpacked { throw CatalogError.notAPlaylist }
+        }
         // A cut-off download still holds a usable beginning.
         do {
             for start in stride(from: at(offset), to: bytes.endIndex, by: 1 << 20) {
                 try filter.write(bytes[start ..< min(start + 1 << 20, bytes.endIndex)])
             }
             try filter.finalize()
-        } catch where !out.isEmpty {}
+        } catch where allowsPartial && !out.isEmpty && out.count <= maxUnpacked {}
         return out
     }
 

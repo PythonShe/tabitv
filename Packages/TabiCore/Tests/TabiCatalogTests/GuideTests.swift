@@ -59,6 +59,8 @@ import Testing
         let packed = try Data(contentsOf: folder.appendingPathExtension("gz"))
         #expect(try parse(packed).programmes.count == 3)
         #expect(try XMLTVParser.unpacked(packed) == plain)
+        // Half a playlist would delete the other half of the channels.
+        #expect(throws: (any Error).self) { try XMLTVParser.unpacked(packed.prefix(packed.count / 2)) }
         _ = try? parse(packed.prefix(packed.count / 2))
         #expect(try XMLTVParser.unpacked(Data([0x1F, 0x8B, 8])) == Data([0x1F, 0x8B, 8]))
         _ = try? XMLTVParser.unpacked(Data([0x1F, 0x8B, 8, 0xFF] + [UInt8](repeating: 0xFF, count: 40)))
