@@ -6,29 +6,27 @@ import CoreMedia
 /// The synchronizer's timebase already accounts for output latency, so
 /// Bluetooth and AirPlay speakers stay in sync with the picture.
 final class AudioOutput: @unchecked Sendable {
+    private typealias Sample = CMReadySampleBuffer<CMSampleBuffer.DynamicContent>
+
     private let renderer = AVSampleBufferAudioRenderer()
     private let synchronizer = AVSampleBufferRenderSynchronizer()
     private let lock = NSLock()
+    /// Used under the lock only.
+    private let receiver: AVSampleBufferAudioRenderer.Receiver
     /// Chunks not yet played, to hand over again when a device change makes
     /// the system drop what it had.
-    private var recent: [(end: TimeInterval, buffer: CMSampleBuffer)] = []
+    private var recent: [(end: TimeInterval, sample: Sample)] = []
     private var formats: [String: CMAudioFormatDescription] = [:]
-    private var observer: (any NSObjectProtocol)?
 
     init() {
         renderer.audioTimePitchAlgorithm = .timeDomain
         synchronizer.delaysRateChangeUntilHasSufficientMediaData = false
-        synchronizer.addRenderer(renderer)
-        observer = NotificationCenter.default.addObserver(
-            forName: .AVSampleBufferAudioRendererWasFlushedAutomatically, object: renderer, queue: nil
-        ) { [weak self] _ in self?.refill() }
+        receiver = synchronizer.sampleBufferReceiver(adding: renderer)
     }
 
     deinit {
-        observer.map(NotificationCenter.default.removeObserver)
         synchronizer.setRate(0, time: .invalid)
-        renderer.stopRequestingMediaData()
-        renderer.flush()
+        receiver.flush()
     }
 
     // MARK: Clock
@@ -51,9 +49,7 @@ final class AudioOutput: @unchecked Sendable {
         let rate = Float(rate)
         lock.withLock {
             synchronizer.rate = 0
-            renderer.flush()
-            recent.removeAll { $0.end <= time }
-            recent.forEach { renderer.enqueue($0.buffer) }
+            refill(from: time)
             synchronizer.setRate(rate, time: CMTime(seconds: time, preferredTimescale: 90_000))
         }
     }
@@ -76,52 +72,38 @@ final class AudioOutput: @unchecked Sendable {
         set { renderer.isMuted = newValue }
     }
 
-    var isReady: Bool { renderer.isReadyForMoreMediaData }
-
     func enqueue(_ chunk: AudioChunk) {
-        guard let buffer = makeBuffer(chunk) else { return }
+        guard let sample = makeSample(chunk) else { return }
         let now = time
         lock.withLock {
             recent.removeAll { $0.end < now - 0.5 }
-            recent.append((chunk.pts + chunk.duration, buffer))
-            renderer.enqueue(buffer)
+            recent.append((chunk.pts + chunk.duration, sample))
+            // After a change of speakers the system may have dropped what it had.
+            if case .enqueuedWithSuggestedFlush = receiver.enqueueImmediately(sample) { refill(from: now) }
         }
     }
 
     func flush() {
         lock.withLock {
             recent.removeAll()
-            renderer.flush()
+            receiver.flush()
         }
     }
 
-    private func refill() {
-        let now = time
-        lock.withLock {
-            recent.removeAll { $0.end < now }
-            recent.forEach { renderer.enqueue($0.buffer) }
-        }
+    /// Starts over with what lies ahead. Under the lock.
+    private func refill(from time: TimeInterval) {
+        receiver.flush()
+        recent.removeAll { $0.end <= time }
+        recent.forEach { _ = receiver.enqueueImmediately($0.sample) }
     }
 
-    private func makeBuffer(_ chunk: AudioChunk) -> CMSampleBuffer? {
+    private func makeSample(_ chunk: AudioChunk) -> Sample? {
         guard let format = format(channels: chunk.channels, rate: chunk.sampleRate) else { return nil }
-        let bytes = chunk.samples.count * MemoryLayout<Float>.size
-        var block: CMBlockBuffer?
-        CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: bytes, blockAllocator: nil,
-                                           customBlockSource: nil, offsetToData: 0, dataLength: bytes,
-                                           flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &block)
-        guard let block else { return nil }
-        chunk.samples.withUnsafeBytes { source in
-            _ = CMBlockBufferReplaceDataBytes(with: source.baseAddress!, blockBuffer: block, offsetIntoDestination: 0, dataLength: bytes)
-        }
-        var buffer: CMSampleBuffer?
+        let bytes = chunk.samples.withUnsafeBytes { Data($0) }
         // A timescale of the sample rate keeps consecutive chunks exact.
         let pts = CMTime(value: Int64((chunk.pts * Double(chunk.sampleRate)).rounded()), timescale: Int32(chunk.sampleRate))
-        CMAudioSampleBufferCreateReadyWithPacketDescriptions(
-            allocator: nil, dataBuffer: block, formatDescription: format, sampleCount: chunk.frames,
-            presentationTimeStamp: pts, packetDescriptions: nil, sampleBufferOut: &buffer
-        )
-        return buffer
+        return Sample(CMReadySampleBuffer(audioDataBuffer: CMReadOnlyDataBlockBuffer(bytes), formatDescription: format,
+                                          sampleCount: chunk.frames, presentationTimeStamp: pts))
     }
 
     private func format(channels: Int, rate: Int) -> CMAudioFormatDescription? {

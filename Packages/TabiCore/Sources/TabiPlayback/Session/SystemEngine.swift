@@ -39,6 +39,7 @@ final class SystemEngine: NSObject, PlaybackEngine, AVPlayerItemLegibleOutputPus
     private var aspect = 0.0
     private var prefersSubtitles: Bool
     private var stalls = 0
+    private var bitrate = 0.0
     private var waitingSince: TimeInterval?
     private var playingBlindSince: TimeInterval?
     private var pictureMissingSince: TimeInterval?
@@ -67,13 +68,10 @@ final class SystemEngine: NSObject, PlaybackEngine, AVPlayerItemLegibleOutputPus
         player = AVPlayer(playerItem: item)
         // Ten bits keep HDR and cost nothing noticeable for SDR; the system
         // picks whichever of these fits the stream.
-        video = AVPlayerItemVideoOutput(pixelBufferAttributes: [
-            kCVPixelBufferPixelFormatTypeKey as String: [
-                kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
-            ],
-            kCVPixelBufferMetalCompatibilityKey as String: true,
-            kCVPixelBufferIOSurfacePropertiesKey as String: [String: Int](),
-        ])
+        let formats = [kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange]
+        var attributes = CVPixelBufferAttributes(pixelFormatTypes: formats.map(CVPixelFormatType.init(rawValue:)), compatibility: .metalTexture)
+        attributes.backing = .ioSurface
+        video = AVPlayerItemVideoOutput(pixelBufferAttributes: attributes)
         self.startAt = startAt
         wantsLive = isLive
         super.init()
@@ -105,11 +103,19 @@ final class SystemEngine: NSObject, PlaybackEngine, AVPlayerItemLegibleOutputPus
             center.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: nil) { [weak self] _ in
                 guard let self else { return }
                 // Failed requests can look like the end to AVPlayer.
-                if let duration, duration - position > 10, hasFailedRequests {
-                    guard !lock.withLock({ defer { hasEndedEarly = true }; return hasEndedEarly }) else { return }
-                    return send(.endedEarly)
+                guard let duration, duration - position > 10 else { return setState(.ended) }
+                Task {
+                    guard await self.hasFailedRequests else { return self.setState(.ended) }
+                    guard !self.lock.withLock({ defer { self.hasEndedEarly = true }; return self.hasEndedEarly }) else { return }
+                    self.send(.endedEarly)
                 }
-                setState(.ended)
+            },
+            center.addObserver(forName: AVPlayerItem.newAccessLogEntryNotification, object: item, queue: nil) { [weak self] _ in
+                guard let self else { return }
+                Task {
+                    guard let rate = await self.item.accessLog?.events.last?.indicatedBitrate else { return }
+                    self.lock.withLock { self.bitrate = rate }
+                }
             },
             center.addObserver(forName: AVPlayerItem.failedToPlayToEndTimeNotification, object: item, queue: nil) { [weak self] note in
                 let error = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? any Error
@@ -225,8 +231,7 @@ final class SystemEngine: NSObject, PlaybackEngine, AVPlayerItemLegibleOutputPus
     }
 
     var stats: PlaybackStats {
-        let log = item.accessLog()?.events.last
-        return lock.withLock {
+        lock.withLock {
             var s = PlaybackStats()
             s.engine = "AVPlayer"
             s.width = width
@@ -237,7 +242,7 @@ final class SystemEngine: NSObject, PlaybackEngine, AVPlayerItemLegibleOutputPus
             s.stalls = stalls
             s.framesShown = frames.totalFrames
             s.framesLate = frames.lateFrames
-            s.bitrate = log?.indicatedBitrate ?? 0
+            s.bitrate = bitrate
             s.rate = Double(player.rate)
             return s
         }
@@ -286,10 +291,10 @@ final class SystemEngine: NSObject, PlaybackEngine, AVPlayerItemLegibleOutputPus
             for lead in stride(from: 0.0, through: 0.12, by: 0.008) {
                 let wanted = CMTime(seconds: time + lead, preferredTimescale: 90_000)
                 guard video.hasNewPixelBuffer(forItemTime: wanted) else { continue }
-                var shown = CMTime.invalid
-                guard let buffer = video.copyPixelBuffer(forItemTime: wanted, itemTimeForDisplay: &shown), shown.isNumeric else { continue }
+                let (picture, shown) = video.pixelBufferAndDisplayTime(forItemTime: wanted)
+                guard let picture, shown.isNumeric else { continue }
                 if lastItemTime.isNumeric, shown <= lastItemTime, shown.seconds > lastItemTime.seconds - 0.5 { continue }
-                take(buffer, at: shown, processor)
+                picture.withUnsafeBuffer { take($0, at: shown, processor) }
                 took = true
                 break
             }
@@ -366,7 +371,7 @@ final class SystemEngine: NSObject, PlaybackEngine, AVPlayerItemLegibleOutputPus
                 return now - pictureMissingSince!
             }
             // On a line that is only slow the picture comes back by itself.
-            if missing > 5, hasFailedRequests { send(.pictureLost(missing)) }
+            if missing > 5 { Task { if await hasFailedRequests { send(.pictureLost(missing)) } } }
         case .paused:
             if paused, item.status == .readyToPlay { setState(.paused) }
             // A stall under some conditions leaves AVPlayer paused.
@@ -390,29 +395,27 @@ final class SystemEngine: NSObject, PlaybackEngine, AVPlayerItemLegibleOutputPus
 
     /// The last minute, as the buffer hides a failure for a while.
     private var hasFailedRequests: Bool {
-        (item.errorLog()?.events ?? []).contains { ($0.date?.timeIntervalSinceNow ?? 0) > -60 }
+        get async { (await item.errorLog?.events ?? []).contains { ($0.date?.timeIntervalSinceNow ?? 0) > -60 } }
     }
 
     private func fail(_ error: (any Error)?) {
-        let codes = (item.errorLog()?.events ?? []).map(\.errorStatusCode)
-        let reason: StreamError
+        Task { setState(.failed(reason(error, codes: (await item.errorLog?.events ?? []).map(\.errorStatusCode)))) }
+    }
+
+    private func reason(_ error: (any Error)?, codes: [Int]) -> StreamError {
         if let status = codes.last(where: { [401, 403, 404, 410].contains($0) }) {
-            reason = StreamError(status: status)
+            return StreamError(status: status)
         } else if let known = error as? URLError {
-            reason = StreamError(known)
+            return StreamError(known)
         } else if let error = error as? NSError {
             let inner = error.userInfo[NSUnderlyingErrorKey] as? NSError
             if let url = inner, url.domain == NSURLErrorDomain {
-                reason = StreamError(URLError(URLError.Code(rawValue: url.code)))
+                return StreamError(URLError(URLError.Code(rawValue: url.code)))
             } else if error.domain == NSURLErrorDomain {
-                reason = StreamError(URLError(URLError.Code(rawValue: error.code)))
-            } else {
-                reason = .unsupported
+                return StreamError(URLError(URLError.Code(rawValue: error.code)))
             }
-        } else {
-            reason = .unsupported
         }
-        setState(.failed(reason))
+        return .unsupported
     }
 
     private func setState(_ new: PlaybackState) {
