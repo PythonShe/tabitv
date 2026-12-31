@@ -94,7 +94,10 @@ struct VideoFrame: @unchecked Sendable {
 
     var width: Int { CVPixelBufferGetWidth(pixelBuffer) }
     var height: Int { CVPixelBufferGetHeight(pixelBuffer) }
-    var isTenBit: Bool { PixelBufferPool.isTenBit(CVPixelBufferGetPixelFormatType(pixelBuffer)) }
+    var isTenBit: Bool {
+        let format = CVPixelBufferGetPixelFormatType(pixelBuffer)
+        return PixelBufferPool.isTenBit(format) || PixelBufferPool.isCompressedTenBit(format)
+    }
 }
 
 /// Reuses pixel buffers of one size at a time.
