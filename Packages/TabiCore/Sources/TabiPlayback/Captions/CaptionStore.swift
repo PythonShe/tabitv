@@ -30,6 +30,8 @@ final class CaptionStore: @unchecked Sendable {
 
     func current(at time: TimeInterval) -> (version: Int, items: [Overlay]) {
         lock.withLock {
+            // Pictures of text are large, and a seek brings its own.
+            if let first = entries.first, first.end < time - 5 { entries.removeAll { $0.end < time - 5 } }
             let live = entries.filter { $0.start <= time && time < $0.end && !$0.overlays.isEmpty }
             var hasher = Hasher()
             live.forEach { hasher.combine($0.version) }
@@ -37,5 +39,6 @@ final class CaptionStore: @unchecked Sendable {
         }
     }
 
+    var count: Int { lock.withLock { entries.count } }
     func clear() { lock.withLock { entries.removeAll() } }
 }

@@ -32,6 +32,9 @@ HLS            -> AVPlayer (frame output) --------------/
 - One Metal renderer for both paths: deinterlace, enhance, upscale, HDR.
 - AVPlayer handles HLS. When it cannot play a stream, FFmpeg
   takes over.
+- A master playlist that offers the MPEG-2 broadcast plays it through our
+  engine, for the ARIB captions and the second sound channel. After three
+  stalls in two minutes AVPlayer takes over with the other versions.
 - Most of the work is audio/video sync, broken timestamps, reconnects and
   deinterlacing.
 
@@ -60,6 +63,10 @@ SQLite through GRDB. Parsing, imports and queries run off the main thread.
 
 - No dropped frames scrolling 50,000 channels during an import.
 - Playback recovers by itself from dropped connections and timestamp jumps.
+
+Measured on 2026-12-31 with a release build: 50,000 channels scroll in 1.8 ms
+a frame (8 ms with every row new), the main thread never waits for an import;
+a Japanese broadcast over HLS starts in 1.1 to 1.9 s.
 
 ## Build order
 

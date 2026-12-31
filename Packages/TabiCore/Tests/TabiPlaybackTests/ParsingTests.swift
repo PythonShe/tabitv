@@ -159,3 +159,18 @@ import Testing
         #expect(CaptionText.overlay("  \n ", size: CGSize(width: 1920, height: 1080)) == nil)
     }
 }
+
+@Suite struct CaptionStoreTests {
+    @Test func whatIsOverLeavesTheStore() throws {
+        let store = CaptionStore(), overlay = try #require(CaptionText.overlay("字幕", size: CGSize(width: 1920, height: 1080)))
+        for i in 0 ..< 20 { store.add([overlay], start: Double(i) * 2, end: .infinity, replaces: true) }
+        let first = store.current(at: 1), second = store.current(at: 3)
+        #expect(first.items.count == 1 && second.items.count == 1 && first.version != second.version)
+        #expect(store.count == 20)
+        #expect(store.current(at: 30).items.count == 1)
+        #expect(store.count < 9)
+        // The last one stays until something replaces it.
+        #expect(store.current(at: 600).items.count == 1)
+        #expect(store.count == 1)
+    }
+}
