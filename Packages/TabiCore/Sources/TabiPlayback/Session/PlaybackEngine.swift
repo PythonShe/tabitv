@@ -42,9 +42,11 @@ enum EngineEvent: Sendable {
     case state(PlaybackState)
     case tracks(TrackSelection)
     case aspect(Double)
-    /// The engine lost its way and will not find back in time: the sound goes
-    /// on without the picture, or a film ends in the middle.
-    case derailed
+    /// After failed requests the sound goes on without the picture. Sent
+    /// again and again, with the seconds it has been missing.
+    case pictureLost(TimeInterval)
+    /// After failed requests a film ends in the middle.
+    case endedEarly
 }
 
 /// One way of playing one source. `StreamEngine` is ours; `SystemEngine`

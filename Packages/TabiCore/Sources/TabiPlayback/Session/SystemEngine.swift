@@ -18,8 +18,7 @@ final class SystemEngine: NSObject, PlaybackEngine, AVPlayerItemLegibleOutputPus
     private let captions = CaptionStore()
     private let startAt: TimeInterval
     private let wantsLive: Bool
-    private let lossPatience: TimeInterval
-    private let hadPicture: Bool
+    private let expectsPicture: Bool
     private let queue = DispatchQueue(label: "tabitv.system-engine", qos: .userInteractive)
     private let lock = NSLock()
     private var timer: (any DispatchSourceTimer)?
@@ -43,6 +42,7 @@ final class SystemEngine: NSObject, PlaybackEngine, AVPlayerItemLegibleOutputPus
     private var waitingSince: TimeInterval?
     private var playingBlindSince: TimeInterval?
     private var pictureMissingSince: TimeInterval?
+    private var hasEndedEarly = false
     private var width = 0, height = 0
     private var stages: [String] = []
 
@@ -57,10 +57,9 @@ final class SystemEngine: NSObject, PlaybackEngine, AVPlayerItemLegibleOutputPus
     private static let picturePatience: TimeInterval = 1.5
 
     init(request: StreamRequest, isLive: Bool, startAt: TimeInterval = 0, prefersSubtitles: Bool = false,
-         lossPatience: TimeInterval = .infinity, hadPicture: Bool = false) {
+         expectsPicture: Bool = false) {
         self.prefersSubtitles = prefersSubtitles
-        self.lossPatience = lossPatience
-        self.hadPicture = hadPicture
+        self.expectsPicture = expectsPicture
         var headers = request.headers
         if headers["User-Agent"] == nil { headers["User-Agent"] = StreamRequest.defaultUserAgent }
         asset = AVURLAsset(url: request.url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
@@ -106,7 +105,10 @@ final class SystemEngine: NSObject, PlaybackEngine, AVPlayerItemLegibleOutputPus
             center.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: nil) { [weak self] _ in
                 guard let self else { return }
                 // Failed requests can look like the end to AVPlayer.
-                if let duration, duration - position > 10, lossPatience < .infinity { return send(.derailed) }
+                if let duration, duration - position > 10, hasFailedRequests {
+                    guard !lock.withLock({ defer { hasEndedEarly = true }; return hasEndedEarly }) else { return }
+                    return send(.endedEarly)
+                }
                 setState(.ended)
             },
             center.addObserver(forName: AVPlayerItem.failedToPlayToEndTimeNotification, object: item, queue: nil) { [weak self] note in
@@ -147,7 +149,7 @@ final class SystemEngine: NSObject, PlaybackEngine, AVPlayerItemLegibleOutputPus
     }
 
     func seek(to time: TimeInterval) {
-        lock.withLock { pictureMissingSince = nil }
+        lock.withLock { pictureMissingSince = nil; hasEndedEarly = false }
         player.seek(to: CMTime(seconds: time, preferredTimescale: 600), toleranceBefore: .zero,
                     toleranceAfter: CMTime(seconds: 0.5, preferredTimescale: 600))
         captions.clear()
@@ -357,18 +359,17 @@ final class SystemEngine: NSObject, PlaybackEngine, AVPlayerItemLegibleOutputPus
             // After failed requests AVPlayer may take a channel's version for
             // radio, and stays there a minute and a half after the network is
             // well again.
-            let isLost = lock.withLock { () -> Bool in
-                guard isVisible, hasPicture || hadPicture else { return false }
+            let missing = lock.withLock { () -> TimeInterval in
+                guard isVisible, hasPicture || expectsPicture else { return 0 }
                 pictureMissingSince = pictureMissingSince ?? now
-                guard now - pictureMissingSince! > lossPatience else { return false }
-                pictureMissingSince = .infinity
-                return true
+                return now - pictureMissingSince!
             }
-            if isLost { send(.derailed) }
+            // On a line that is only slow the picture comes back by itself.
+            if missing > 5, hasFailedRequests { send(.pictureLost(missing)) }
         case .paused:
             if paused, item.status == .readyToPlay { setState(.paused) }
             // A stall under some conditions leaves AVPlayer paused.
-            else if !paused, item.status == .readyToPlay, state != .ended { player.play() }
+            else if !paused, item.status == .readyToPlay, state != .ended, !lock.withLock({ hasEndedEarly }) { player.play() }
         case .waitingToPlayAtSpecifiedRate:
             let since = lock.withLock { () -> TimeInterval in
                 pictureMissingSince = nil
@@ -384,6 +385,11 @@ final class SystemEngine: NSObject, PlaybackEngine, AVPlayerItemLegibleOutputPus
             if now - since > (picture ? Self.patience : Self.startPatience) { fail(URLError(.timedOut)) }
         @unknown default: break
         }
+    }
+
+    /// The last minute, as the buffer hides a failure for a while.
+    private var hasFailedRequests: Bool {
+        (item.errorLog()?.events ?? []).contains { ($0.date?.timeIntervalSinceNow ?? 0) > -60 }
     }
 
     private func fail(_ error: (any Error)?) {

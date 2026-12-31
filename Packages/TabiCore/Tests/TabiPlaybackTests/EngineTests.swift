@@ -572,15 +572,17 @@ import Testing
 
     /// Channels offer their sound alone for bad moments. AVPlayer takes it
     /// when requests fail, and keeps it long after they work again.
-    /// To a film the same looks like its end.
-    @Test(arguments: [true, false]) func thePictureComesBackAfterTheNetworkDoes(isLive: Bool) async throws {
+    /// To a film the same looks like its end. The server may be gone for some
+    /// seconds more, or for good.
+    @Test(arguments: [(true, 0.0), (false, 0), (false, 5), (false, .infinity)])
+    func thePictureComesBackAfterTheNetworkDoes(isLive: Bool, outage: TimeInterval) async throws {
         let folder = Fixtures.directory, type = "application/vnd.apple.mpegurl"
         let hls = ["-f", "hls", "-hls_time", "2", "-hls_list_size", "0", "-hls_segment_filename"]
         let source = try Fixtures.make("live.ts", Fixtures.ts(seconds: 40)).path
         let video = try Data(contentsOf: Fixtures.make("pv.m3u8", ["-i", source, "-c", "copy"] + hls + [folder.appending(path: "pv%d.ts").path]))
         let sound = try Data(contentsOf: Fixtures.make("ps.m3u8", ["-i", source, "-vn", "-c", "copy"] + hls + [folder.appending(path: "ps%d.ts").path]))
         let master = Data("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,CODECS=\"avc1.42c01e,mp4a.40.2\",RESOLUTION=640x360\npv.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=200000,CODECS=\"mp4a.40.2\"\nps.m3u8\n".utf8)
-        let tookSound = Mutex(false), begin = Date()
+        let tookSound = Mutex(Date?.none), begin = Date()
         // Two seconds a segment, three behind the newest to start with.
         @Sendable func list(_ all: Data) -> Data {
             guard isLive else { return all }
@@ -588,15 +590,17 @@ import Testing
             let first = min(segments.count - 5, Int(-begin.timeIntervalSinceNow / 2))
             return Data(("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:3\n#EXT-X-MEDIA-SEQUENCE:\(first)\n" + segments[first ..< first + 5].joined()).utf8)
         }
+        let lostAt = Mutex(Date?.none)
         let server = try await FaultServer { _, path, _ in
+            if let lost = lostAt.withLock({ $0 }), -lost.timeIntervalSinceNow < outage { return .init(status: 503) }
             switch path {
             case "/master.m3u8": return .init(contentType: type, body: master, sendsLength: true)
             case "/pv.m3u8": return .init(contentType: type, body: list(video), sendsLength: true)
             case "/ps.m3u8": return .init(contentType: type, body: list(sound), sendsLength: true)
             default:
                 let index = Int(path.dropFirst(3).dropLast(3)) ?? 0
-                if path.hasPrefix("/ps"), index > 5 { tookSound.withLock { $0 = true } }
-                if path.hasPrefix("/pv"), index > 4, !tookSound.withLock({ $0 }) { return .init(status: 503) }
+                if path.hasPrefix("/ps"), index > 5 { tookSound.withLock { $0 = $0 ?? .now } }
+                if path.hasPrefix("/pv"), index > 4, tookSound.withLock({ $0 }) == nil { return .init(status: 503) }
                 return .init(body: (try? Data(contentsOf: folder.appending(path: String(path.dropFirst())))) ?? Data(), sendsLength: true)
             }
         }
@@ -606,17 +610,67 @@ import Testing
         let deadline = Date(timeIntervalSinceNow: 34)
         // The picture is lost at 10 seconds.
         var isLost = false, seen: [TimeInterval] = []
-        player.onEvent = { if case .state(.buffering(reconnecting: true)) = $0 { isLost = true } }
+        player.onEvent = { if case .state(.buffering(reconnecting: true)) = $0 { isLost = true; lostAt.withLock { $0 = $0 ?? .now } } }
         while seen.count < 30, Date() < deadline {
+            if case .failed = player.state { break }
             let frame = player.frameSource?.nextFrame(hostTime: CFTimeInterval(DispatchTime.now().uptimeNanoseconds) / 1e9, halfRefresh: 0.004)
             if isLost, let frame { seen.append(frame.pts) }
             try await Task.sleep(for: .milliseconds(8))
         }
-        #expect(tookSound.withLock { $0 })
-        #expect(player.state == .playing && player.stats.engine == "AVPlayer")
-        #expect(seen.count >= 30)
-        // A film goes on where it was, not from the start.
-        #expect(isLive || seen.allSatisfy { $0 > 9 })
+        #expect(tookSound.withLock { $0 } != nil)
+        #expect(player.stats.engine == "AVPlayer")
+        if outage == .infinity {
+            guard case .failed = player.state else { Issue.record("still \(player.state)"); return }
+            // Trying again goes on from here.
+            #expect(player.item.map { $0.startAt > 9 } == true)
+        } else {
+            #expect(player.state == .playing && seen.count >= 30)
+            #expect(isLive || seen.allSatisfy { $0 > 9 })
+        }
+        await player.shutDown()
+    }
+
+    @Test func theChosenLanguageSurvivesALoss() async throws {
+        let folder = Fixtures.directory, type = "application/vnd.apple.mpegurl"
+        let hls = ["-f", "hls", "-hls_time", "2", "-hls_list_size", "0", "-hls_segment_filename"]
+        let source = try Fixtures.make("live.ts", Fixtures.ts(seconds: 40)).path
+        let video = try Data(contentsOf: Fixtures.make("lv.m3u8", ["-i", source, "-an", "-c", "copy"] + hls + [folder.appending(path: "lv%d.ts").path]))
+        let sound = try Data(contentsOf: Fixtures.make("ls.m3u8", ["-i", source, "-vn", "-c", "copy"] + hls + [folder.appending(path: "ls%d.ts").path]))
+        let master = Data("""
+        #EXTM3U
+        #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="Main",LANGUAGE="ja",DEFAULT=YES,AUTOSELECT=YES,URI="ls.m3u8"
+        #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="Original",LANGUAGE="en",DEFAULT=NO,AUTOSELECT=YES,URI="ls.m3u8?en"
+        #EXT-X-STREAM-INF:BANDWIDTH=2000000,CODECS="avc1.42c01e,mp4a.40.2",RESOLUTION=640x360,AUDIO="a"
+        lv.m3u8
+        #EXT-X-STREAM-INF:BANDWIDTH=200000,CODECS="mp4a.40.2",AUDIO="a"
+        ls.m3u8
+
+        """.utf8)
+        let isLost = Mutex(false)
+        let server = try await FaultServer { _, path, _ in
+            if path == "/master.m3u8" { return .init(contentType: type, body: master, sendsLength: true) }
+            if path.contains(".m3u8") { return .init(contentType: type, body: path.hasPrefix("/lv") ? video : sound, sendsLength: true) }
+            if path.hasPrefix("/lv"), (Int(path.dropFirst(3).dropLast(3)) ?? 0) > 4, !isLost.withLock({ $0 }) { return .init(status: 503) }
+            return .init(body: (try? Data(contentsOf: folder.appending(path: String(path.dropFirst())))) ?? Data(), sendsLength: true)
+        }
+        let player = Player()
+        player.setVolume(0, muted: true)
+        func chosen() -> String? { player.tracks.tracks.first { $0.id == player.tracks.audio }?.language }
+        player.play(.init(StreamRequest(url: server.url("/master.m3u8")), kind: .recording))
+        player.onEvent = { if case .state(.buffering(reconnecting: true)) = $0 { isLost.withLock { $0 = true } } }
+        let deadline = Date(timeIntervalSinceNow: 34)
+        while player.tracks.tracks.isEmpty, Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        // Not the one the languages of this Mac lead to.
+        let other = try #require(player.tracks.tracks.first { $0.kind == .audio && $0.id != player.tracks.audio })
+        player.selectAudio(other.id)
+        var seen = 0
+        while seen < 30, Date() < deadline {
+            let frame = player.frameSource?.nextFrame(hostTime: CFTimeInterval(DispatchTime.now().uptimeNanoseconds) / 1e9, halfRefresh: 0.004)
+            if isLost.withLock({ $0 }), player.state == .playing, frame != nil { seen += 1 }
+            try await Task.sleep(for: .milliseconds(8))
+        }
+        #expect(seen >= 30)
+        #expect(other.language != nil && chosen() == other.language)
         await player.shutDown()
     }
 

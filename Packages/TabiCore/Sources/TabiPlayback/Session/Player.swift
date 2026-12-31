@@ -54,8 +54,17 @@ public final class Player {
     private var needsOwnEngine: Set<URL> = []
     /// Broadcasts the line could not carry a moment ago; AVPlayer adapts.
     private var needsSystemEngine: [URL: Date] = [:]
-    /// How often AVPlayer lost its way, and when it last did.
-    private var losses: (count: Int, last: Date) = (0, .distantPast)
+    /// How often this source was opened again because AVPlayer lost its way,
+    /// and what the viewer had chosen before that.
+    private var recovery = Recovery()
+    private struct Recovery {
+        var count = 0
+        var last = Date.distantPast
+        var hadPicture = false
+        var isWaiting = false
+        var tracks: TrackSelection?
+        static let limit = 3
+    }
     /// Closing a connection and opening the next happen here, in order.
     private let transport = DispatchQueue(label: "tabitv.transport", qos: .userInitiated)
     private let monitor = NWPathMonitor()
@@ -74,7 +83,7 @@ public final class Player {
     // MARK: Control
 
     public func play(_ item: Item, paused: Bool = false) {
-        if item.request.url != self.item?.request.url { losses = (0, .distantPast) }
+        recovery = Recovery()
         self.item = item
         isPaused = paused
         tracks = TrackSelection()
@@ -125,7 +134,8 @@ public final class Player {
     public func seek(to time: TimeInterval) {
         guard var item else { return }
         // An engine that failed or finished has let go of its connection.
-        if case .failed = state, item.kind != .live {
+        let isGone = if case .failed = state { true } else { recovery.isWaiting }
+        if isGone, item.kind != .live {
             item.startAt = max(0, time)
             play(item)
         } else {
@@ -244,18 +254,18 @@ public final class Player {
         let old = engine
         engine = nil
         show(nil)
-        let subtitles = prefersSubtitles, losses = losses.count
+        let subtitles = prefersSubtitles, expectsPicture = recovery.hadPicture
         transport.async {
             previous?.close()
             old?.stop()
             guard !opening.isCancelled else { return }
-            var result = Self.makeEngine(for: item, route: route, subtitles: subtitles, losses: losses, opening: opening)
+            var result = Self.makeEngine(for: item, route: route, subtitles: subtitles, expectsPicture: expectsPicture, opening: opening)
             // A provider needs a moment to notice that the last connection is
             // gone, and AVPlayer does not say when it closed its own.
             for delay in [0.5, 1] where current > 1 {
                 guard case .failure(.denied) = result, !opening.isCancelled else { break }
                 Thread.sleep(forTimeInterval: delay)
-                result = Self.makeEngine(for: item, route: route, subtitles: subtitles, losses: losses, opening: opening)
+                result = Self.makeEngine(for: item, route: route, subtitles: subtitles, expectsPicture: expectsPicture, opening: opening)
             }
             Task { @MainActor in
                 guard current == self.generation else {
@@ -270,16 +280,14 @@ public final class Player {
         }
     }
 
-    private nonisolated static func makeEngine(for item: Item, route: Route?, subtitles: Bool, losses: Int,
+    private nonisolated static func makeEngine(for item: Item, route: Route?, subtitles: Bool, expectsPicture: Bool,
                                                opening: Opening) -> Result<any PlaybackEngine, StreamError> {
         let request = item.request, isLive = item.kind == .live
         func stream(_ opened: (reader: HTTPByteReader, response: HTTPByteReader.Response)? = nil) -> any PlaybackEngine {
             StreamEngine(request: request, isLive: isLive, startAt: item.startAt, prefersSubtitles: subtitles, opened: opened)
         }
         func system() -> any PlaybackEngine {
-            // Every attempt interrupts the sound, so they get rarer and stop.
-            SystemEngine(request: request, isLive: isLive, startAt: item.startAt, prefersSubtitles: subtitles,
-                         lossPatience: losses < 3 ? 6 * pow(2, Double(losses)) : .infinity, hadPicture: losses > 0)
+            SystemEngine(request: request, isLive: isLive, startAt: item.startAt, prefersSubtitles: subtitles, expectsPicture: expectsPicture)
         }
         if route == .system { return .success(system()) }
         guard route == nil, ["http", "https"].contains(request.url.scheme?.lowercased()) else { return .success(stream()) }
@@ -344,11 +352,18 @@ public final class Player {
         case .tracks(let selection):
             tracks = selection
             onEvent?(.tracks(selection))
+            chooseTracksAgain()
         case .aspect(let value):
             aspect = value
             feed?.setAspect(value)
             onEvent?(.aspect(value))
-        case .derailed: rerail()
+        case .pictureLost(let missing):
+            noteCalm(lostSince: Date(timeIntervalSinceNow: -missing))
+            // Every attempt interrupts the sound, so they get rarer and stop.
+            if missing >= 6 * pow(2, Double(recovery.count)) { _ = recover(after: 0) }
+        case .endedEarly:
+            noteCalm(lostSince: .now)
+            if !recover(after: 2 * pow(2, Double(recovery.count))) { setState(.failed(.unreachable)) }
         }
     }
 
@@ -356,6 +371,10 @@ public final class Player {
     /// interlaced video without ever handing out a picture.
     private func fallBack(after error: StreamError) -> Bool {
         if (engine as? StreamEngine)?.hasOtherVersion == true { return state == .opening && isOnline && error != .offline && adapt() }
+        // The network that made it lose its way is still bad.
+        if recovery.count > 0, let system = engine as? SystemEngine, !system.hasShownPicture {
+            return error.isTransient && isOnline && recover(after: 2 * pow(2, Double(recovery.count)))
+        }
         guard let system = engine as? SystemEngine, !system.hasShownPicture, let item, error == .unsupported || error == .unreachable || error == .timedOut else { return false }
         needsOwnEngine.insert(item.request.url)
         load(item, preferring: .stream)
@@ -373,19 +392,55 @@ public final class Player {
     private func adapt() -> Bool {
         guard var item else { return false }
         if item.kind != .live { item.startAt = position }
+        self.item = item
         needsSystemEngine[item.request.url] = .now
         setState(.buffering(reconnecting: true))
         load(item, preferring: .system)
         return true
     }
 
-    private func rerail() {
-        guard var item else { return }
-        // Two calm minutes make it a new problem.
-        losses = (losses.last.timeIntervalSinceNow < -120 ? 1 : losses.count + 1, .now)
-        if item.kind != .live { item.startAt = position }
+    /// After two good minutes the next loss is a new problem.
+    private func noteCalm(lostSince start: Date) {
+        if recovery.count > 0, start.timeIntervalSince(recovery.last) > 120, (engine as? SystemEngine)?.hasShownPicture == true { recovery = Recovery() }
+    }
+
+    /// Opens the source again where it was. False when that did not help.
+    private func recover(after delay: TimeInterval) -> Bool {
+        guard let item, recovery.count < Recovery.limit else { return false }
+        recovery.count += 1
+        recovery.last = .now
+        recovery.isWaiting = true
+        if (engine as? SystemEngine)?.hasShownPicture == true { recovery.hadPicture = true }
+        if !tracks.tracks.isEmpty { recovery.tracks = tracks }
         setState(.buffering(reconnecting: true))
-        load(item, preferring: .system)
+        let current = generation
+        // An engine that failed no longer knows how far it got.
+        let reached = position, place = reached > 1 ? reached : item.startAt
+        Task {
+            if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
+            // Another channel, or a seek that opened it already.
+            guard current == generation, var item = self.item else { return }
+            recovery.isWaiting = false
+            if item.kind != .live { item.startAt = place }
+            self.item = item
+            load(item, preferring: .system)
+        }
+        return true
+    }
+
+    /// The same sound and captions as before, by what they are: numbers are
+    /// given out anew.
+    private func chooseTracksAgain() {
+        guard let before = recovery.tracks, engine is SystemEngine, !tracks.tracks.isEmpty else { return }
+        recovery.tracks = nil
+        func match(_ id: Int?) -> Int? {
+            guard let old = before.tracks.first(where: { $0.id == id }) else { return nil }
+            return tracks.tracks.first { $0.kind == old.kind && $0.language == old.language && $0.title == old.title }?.id
+        }
+        let now = tracks
+        if let audio = match(before.audio), audio != now.audio { engine?.selectAudio(audio) }
+        let subtitle = match(before.subtitle)
+        if subtitle != now.subtitle, subtitle != nil || before.subtitle == nil { engine?.selectSubtitle(subtitle) }
     }
 
     private func setState(_ new: PlaybackState) {
