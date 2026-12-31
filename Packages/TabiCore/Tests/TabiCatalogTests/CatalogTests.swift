@@ -169,10 +169,13 @@ import Testing
         try await catalog.setProgress(.episode(episodes[0].id), position: 300, duration: 1500)
         let unfinished = try await catalog.unfinished()
         #expect(unfinished.count == 2)
+        #expect(try await catalog.resume(.movie(movie.id)) == 900)
+        #expect(try await catalog.resume(.episode(episodes[0].id)) == 300)
         guard case .episode(let e, let s)? = unfinished.first else { Issue.record("newest first"); return }
         #expect(e.id == episodes[0].id && s.id == series.id)
         try await catalog.setProgress(.movie(movie.id), position: 7100, duration: 7200)
         #expect(try await catalog.unfinished().count == 1)
+        #expect(try await catalog.resume(.movie(movie.id)) == 0)
         #expect(try await catalog.movies().first?.isWatched == true)
         #expect(try await catalog.playable(.episode(episodes[0].id))?.url.absoluteString == "http://h/series/1.mp4")
     }
@@ -184,7 +187,11 @@ import Testing
         let programme = try #require(try await catalog.nowAndNext([channel.id])[channel.id]?.now)
         let url = try await catalog.playable(channel: channel.id, programme: programme)?.url.absoluteString
         #expect(url?.hasPrefix("http://h/fuji.ts?utc=\(programme.start.unix)&lutc=") == true)
+        #expect(channel.keeps(programme))
+        #expect(!channel.keeps(programme, at: programme.start.addingTimeInterval(-1)))
+        #expect(!channel.keeps(programme, at: programme.start.addingTimeInterval(Double(channel.catchupDays) * 86400 + 60)))
         let other = try await catalog.channels(in: .all)[0]
+        #expect(!other.keeps(programme))
         #expect(try await catalog.playable(channel: other.id, programme: programme) == nil)
     }
 
@@ -384,6 +391,23 @@ import Testing
         let count = server.requests.count
         await refresher.refreshDue()
         #expect(server.requests.count == count)
+    }
+
+    @Test func aRestartUsesTheNewAddress() async throws {
+        let box = try Box(), catalog = box.catalog
+        let server = try await Server { path, _ in
+            if path == "/old.m3u" { Thread.sleep(forTimeInterval: 0.3) }
+            return .init("#EXTM3U\n#EXTINF:-1,\(path == "/old.m3u" ? "Old" : "New")\nhttp://h/1.ts\n")
+        }
+        var source = try await catalog.add(Source(kind: .playlist, name: "s", url: server.root.absoluteString + "/old.m3u"))
+        let refresher = Refresher(catalog: catalog), id = source.id
+        async let first: Void? = try? await refresher.refresh(id)
+        try await Task.sleep(for: .milliseconds(80))
+        source.url = server.root.absoluteString + "/new.m3u"
+        try await catalog.update(source)
+        try await refresher.restart(id)
+        _ = await first
+        #expect(try await catalog.channels(in: .all).map(\.name) == ["New"])
     }
 
     @Test func aWrongLoginIsNoted() async throws {
