@@ -60,7 +60,9 @@ final class GroupPicker: NSViewController, NSTableViewDataSource, NSTableViewDel
             rows += groups.map { .item(.group($0.id), $0.name, "tv", $0.count) }
         }
         table.reloadData()
-        if let index = rows.firstIndex(where: { if case .item(let s, _, _, _) = $0 { s == session.selection } else { false } }) {
+        // While filtering, Return takes the first match.
+        table.deselectAll(nil)
+        if let index = rows.firstIndex(where: { if case .item(let s, _, _, _) = $0 { !filter.isEmpty || s == session.selection } else { false } }) {
             table.selectRowIndexes([index], byExtendingSelection: false)
             table.scrollRowToVisible(index)
         }

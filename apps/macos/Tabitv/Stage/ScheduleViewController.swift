@@ -58,9 +58,11 @@ final class ScheduleViewController: NSViewController, NSTableViewDataSource, NST
             let past: TimeInterval = next.catchupDays > 0 ? 86400 : 3600
             let list = (try? await session.catalog.programmes([next.id], from: .now.addingTimeInterval(-past), to: .now.addingTimeInterval(86400))[next.id]) ?? []
             guard !Task.isCancelled else { return }
+            let isFirst = programmes.isEmpty
             programmes = list
             table.reloadData()
-            scrollToNow()
+            // Otherwise somebody may be reading elsewhere.
+            if isFirst { scrollToNow() }
         }
     }
 
@@ -79,7 +81,7 @@ final class ScheduleViewController: NSViewController, NSTableViewDataSource, NST
     @objc private func open() {
         guard let channel, programmes.indices.contains(table.clickedRow) else { return }
         let programme = programmes[table.clickedRow]
-        if programme.stop <= .now, channel.catchupDays > 0 { session.play(programme, on: channel) } else if programme.start <= .now, !(session.now?.isLive ?? true) { session.goLive() }
+        if programme.stop <= .now, channel.keeps(programme) { session.play(programme, on: channel) } else if programme.start <= .now, !(session.now?.isLive ?? true) { session.goLive() }
     }
 
     func numberOfRows(in _: NSTableView) -> Int { programmes.count }
@@ -88,7 +90,7 @@ final class ScheduleViewController: NSViewController, NSTableViewDataSource, NST
         let cell = tableView.makeView(withIdentifier: ScheduleRow.identifier, owner: nil) as? ScheduleRow ?? ScheduleRow()
         let programme = programmes[row]
         let isPlaying = switch session.now { case .recording(_, let p): p.start == programme.start; default: programme.start <= .now && programme.stop > .now }
-        cell.show(programme, isOn: isPlaying, canOpen: programme.stop > .now || (channel?.catchupDays ?? 0) > 0)
+        cell.show(programme, isOn: isPlaying, canOpen: programme.stop > .now || channel?.keeps(programme) == true)
         return cell
     }
 }

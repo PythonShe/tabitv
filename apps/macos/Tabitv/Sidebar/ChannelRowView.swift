@@ -11,6 +11,7 @@ final class ChannelRowView: NSTableCellView {
     private let number = NSTextField(labelWithString: "")
     private let star = NSImageView()
     private let bar = ProgressLine()
+    private var spoken = ""
     private var hasGuide = false { didSet { if hasGuide != oldValue { needsLayout = true } } }
 
     override init(frame: NSRect) {
@@ -54,14 +55,14 @@ final class ChannelRowView: NSTableCellView {
         number.stringValue = channel.number.map(String.init) ?? ""
         star.isHidden = !channel.isFavorite
         hasGuide = channel.hasGuide
+        spoken = [channel.number.map(String.init), channel.name].compactMap(\.self).joined(separator: ", ")
         show(programme, at: now)
-        toolTip = nil
-        setAccessibilityLabel([channel.number.map(String.init), channel.name, programme?.title].compactMap(\.self).joined(separator: ", "))
     }
 
     func show(_ programme: Programme?, at now: Date) {
         title.stringValue = programme?.title ?? ""
         bar.value = programme?.progress(at: now)
+        setAccessibilityLabel([spoken, programme?.title].compactMap(\.self).joined(separator: ", "))
     }
 }
 

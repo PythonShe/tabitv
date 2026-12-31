@@ -23,6 +23,10 @@ final class ChannelListViewController: NSViewController, NSTableViewDataSource, 
     private var fetch: Task<Void, Never>?
     private var search: Task<Void, Never>?
     private var query = ""
+    /// What `rows` answers; empty for the list itself.
+    private var shownQuery = ""
+    private var shownSelection: Catalog.Selection?
+    private var opensFirstResult = false
     private var isSelectingInCode = false
     var onOpenSeries: ((Series) -> Void)?
     /// Something was chosen from the results with Return or a click.
@@ -55,6 +59,7 @@ final class ChannelListViewController: NSViewController, NSTableViewDataSource, 
         table.target = self
         table.action = #selector(clicked)
         table.setAccessibilityLabel(String(localized: "Channels"))
+        table.onReturn = { [weak self] in self?.openSelectedResult() ?? false }
         let menu = NSMenu()
         menu.delegate = self
         table.menu = menu
@@ -67,13 +72,16 @@ final class ChannelListViewController: NSViewController, NSTableViewDataSource, 
         empty.textColor = .secondaryLabelColor
         empty.alignment = .center
         empty.isHidden = true
+        empty.maximumNumberOfLines = 3
+        empty.lineBreakMode = .byWordWrapping
+        empty.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let root = NSView()
         for view in [scroll, empty] { view.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(view) }
         NSLayoutConstraint.activate([
             scroll.topAnchor.constraint(equalTo: root.topAnchor), scroll.bottomAnchor.constraint(equalTo: root.bottomAnchor),
             scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor), scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             empty.centerXAnchor.constraint(equalTo: root.centerXAnchor), empty.centerYAnchor.constraint(equalTo: root.centerYAnchor),
-            empty.leadingAnchor.constraint(greaterThanOrEqualTo: root.leadingAnchor, constant: 16),
+            empty.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16), empty.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
         ])
         view = root
     }
@@ -89,24 +97,37 @@ final class ChannelListViewController: NSViewController, NSTableViewDataSource, 
         case .now: selectCurrent(scroll: true)
         case .favorites: refreshFavorites()
         case .guide, .minute: fetchProgrammes(all: true)
+        case .sources, .activity: updateEmpty()
         default: break
         }
     }
 
     private func showChannels() {
-        let same = rows.count == session.channels.count && !rows.contains { $0.isHeader }
+        // A refresh leaves the list where it is; another group starts at
+        // its top.
+        let isSame = shownQuery.isEmpty && shownSelection == session.selection
         let origin = scroll.contentView.bounds.origin
+        shownQuery = ""
+        shownSelection = session.selection
         rows = session.channels.map(Row.channel)
         table.reloadData()
-        if same || table.numberOfRows > 0, origin.y > 0 { table.scroll(origin) }
+        if isSame { table.scroll(origin) } else { scrollToTop() }
         updateEmpty()
-        selectCurrent(scroll: false)
+        selectCurrent(scroll: !isSame)
         fetchProgrammes(all: true)
+    }
+
+    private func scrollToTop() {
+        scroll.contentView.scroll(to: CGPoint(x: 0, y: -scroll.contentInsets.top))
+        scroll.reflectScrolledClipView(scroll.contentView)
     }
 
     private func updateEmpty() {
         let text: String? = if !rows.isEmpty { nil } else if !query.isEmpty { String(localized: "No Results") } else if !session.hasLoadedChannels || session.sources.isEmpty { nil }
-        else { switch session.selection { case .favorites: String(localized: "No Favorites"); case .recents: String(localized: "No Recents"); default: session.activity.isEmpty ? String(localized: "No Channels") : nil } }
+        else { switch session.selection { case .favorites: String(localized: "No Favorites"); case .recents: String(localized: "No Recents"); default:
+            // The welcome view is gone by now, so trouble with the first
+            // source shows up here.
+            !session.activity.isEmpty ? nil : session.sources.lazy.compactMap(\.problem).first.map { SourceText.problem($0) } ?? String(localized: "No Channels") } }
         empty.stringValue = text ?? ""
         empty.isHidden = text == nil
     }
@@ -149,7 +170,7 @@ final class ChannelListViewController: NSViewController, NSTableViewDataSource, 
             var range = Range(table.rows(in: table.visibleRect)) ?? 0 ..< 0
             // A few more, so that slow scrolling never shows an empty line.
             range = max(0, range.lowerBound - 10) ..< min(rows.count, range.upperBound + 10)
-            let ids = rows[range].compactMap(\.channel).filter { $0.hasGuide && (all || programmes[$0.id] == nil) }.map(\.id)
+            let ids = rows[range].compactMap(\.channel).filter { $0.hasGuide && (all || programmes[$0.id].map { $0.stop <= .now } ?? true) }.map(\.id)
             guard !ids.isEmpty, let found = try? await session.catalog.nowAndNext(ids), !Task.isCancelled else { return }
             for id in ids { programmes[id] = found[id]?.now }
             let now = Date.now
@@ -164,7 +185,11 @@ final class ChannelListViewController: NSViewController, NSTableViewDataSource, 
     // MARK: Search
 
     func search(_ text: String) {
-        query = text.trimmingCharacters(in: .whitespaces)
+        let next = text.trimmingCharacters(in: .whitespaces)
+        // The field reports a change more than once.
+        guard next != query else { return }
+        query = next
+        opensFirstResult = false
         search?.cancel()
         guard !query.isEmpty else { return showChannels() }
         search = Task {
@@ -177,18 +202,36 @@ final class ChannelListViewController: NSViewController, NSTableViewDataSource, 
             add(String(localized: "Movies"), results.movies.map(Row.movie))
             add(String(localized: "Series"), results.series.map(Row.series))
             self.rows = rows
+            shownQuery = query
+            isSelectingInCode = true
             table.reloadData()
-            table.scroll(.zero)
+            table.deselectAll(nil)
+            isSelectingInCode = false
+            scrollToTop()
             updateEmpty()
             fetchProgrammes(all: true)
+            if opensFirstResult { openFirstResult() }
         }
     }
 
     /// Return in the search field takes the best match.
     func openFirstResult() {
-        guard let index = rows.firstIndex(where: { !$0.isHeader }), !query.isEmpty else { return }
+        guard !query.isEmpty else { return }
+        // Faster than the search: open once it has answered.
+        guard shownQuery == query else { return opensFirstResult = true }
+        opensFirstResult = false
+        guard let index = rows.firstIndex(where: { !$0.isHeader }) else { return }
         open(rows[index], at: .now)
         onSearchDone?()
+    }
+
+    func name(at row: Int) -> String? { if case .channel(let channel) = rows[row] { channel.name } else { nil } }
+
+    private func openSelectedResult() -> Bool {
+        guard !shownQuery.isEmpty, rows.indices.contains(table.selectedRow) else { return false }
+        open(rows[table.selectedRow], at: .now)
+        onSearchDone?()
+        return true
     }
 
     func focusResults() {
@@ -212,7 +255,7 @@ final class ChannelListViewController: NSViewController, NSTableViewDataSource, 
         guard rows.indices.contains(table.clickedRow) else { return }
         let row = rows[table.clickedRow]
         // Choosing the channel that is on again goes back to its picture.
-        if case .channel(let channel) = row, session.now == .channel(channel) { session.show(.watch) } else { open(row, at: .now) }
+        if case .channel(let channel) = row, case .channel(let current) = session.now, current.id == channel.id { session.show(.watch) } else { open(row, at: .now) }
     }
 
     func tableViewSelectionDidChange(_: Notification) {
@@ -276,7 +319,11 @@ final class ChannelListViewController: NSViewController, NSTableViewDataSource, 
 /// Keeps only the keys that move the selection; everything else belongs to
 /// the player.
 final class KeyTableView: NSTableView {
+    /// Whether Return was used; otherwise it goes on to the player.
+    var onReturn: (() -> Bool)?
+
     override func keyDown(with event: NSEvent) {
+        if [36, 76].contains(event.keyCode), onReturn?() == true { return }
         // Up, down, home, end.
         if [125, 126, 115, 119].contains(event.keyCode), event.modifierFlags.isDisjoint(with: [.command, .option, .control]) { super.keyDown(with: event) } else { nextResponder?.keyDown(with: event) }
     }

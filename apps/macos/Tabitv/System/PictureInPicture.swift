@@ -89,7 +89,7 @@ extension PictureInPicture: @preconcurrency AVPictureInPictureControllerDelegate
 
 extension PictureInPicture: @preconcurrency AVPictureInPictureSampleBufferPlaybackDelegate {
     func pictureInPictureController(_: AVPictureInPictureController, setPlaying playing: Bool) {
-        if session.player.isPausedByUser == playing { session.togglePause() }
+        session.setPaused(!playing)
     }
 
     func pictureInPictureControllerTimeRangeForPlayback(_: AVPictureInPictureController) -> CMTimeRange {

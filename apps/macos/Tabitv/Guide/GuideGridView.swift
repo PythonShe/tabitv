@@ -82,8 +82,11 @@ final class GuideGridView: NSView {
 
     func show(_ channels: [Channel]) {
         // Without a guide there is nothing to draw.
-        self.channels = channels.filter(\.hasGuide)
-        selected = nil
+        let next = channels.filter(\.hasGuide)
+        guard next != self.channels else { return }
+        let kept = selected.map { (self.channels[$0.column].id, $0.start) }
+        self.channels = next
+        selected = kept.flatMap { id, start in next.firstIndex { $0.id == id }.map { Spot(column: $0, start: start) } }
         rebuild()
     }
 
@@ -142,7 +145,8 @@ final class GuideGridView: NSView {
         let area = visible.insetBy(dx: -GuideStyle.columnWidth, dy: -visible.height * 0.5)
         let columns = max(0, Int(area.minX / GuideStyle.columnWidth)) ..< min(channels.count, Int(area.maxX / GuideStyle.columnWidth) + 1)
         let from = date(max(0, area.minY)), to = date(min(bounds.height, area.maxY))
-        let days = dayIndex(from) ... dayIndex(to)
+        // A block holds what begins on its day, and that can last into the next.
+        let days = max(0, dayIndex(from) - 1) ... max(0, dayIndex(to))
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -227,7 +231,7 @@ final class GuideGridView: NSView {
             cell.layer.backgroundColor = (color?.withAlphaComponent(isDark ? 0.2 : 0.16) ?? NSColor.quaternarySystemFill).cgColor
             cell.strip.backgroundColor = (color ?? .tertiaryLabelColor).cgColor
             let isPast = programme.stop <= .now
-            let keeps = channels.indices.contains(column) && channels[column].catchupDays > 0
+            let keeps = channels.indices.contains(column) && channels[column].keeps(programme)
             cell.layer.opacity = isPast && !keeps ? 0.55 : 1
             let isSelected = selected == Spot(column: column, start: programme.start)
             cell.layer.borderWidth = isSelected ? 2 : 0
@@ -274,7 +278,7 @@ final class GuideGridView: NSView {
         case 36, 76, 49:
             guard let selected, let programme = programme(selected), let cell = cells[selected] else { return }
             let channel = channels[selected.column]
-            let isPlayable = programme.start <= .now && (programme.stop > .now || channel.catchupDays > 0)
+            let isPlayable = programme.start <= .now && (programme.stop > .now || channel.keeps(programme))
             if isPlayable, event.keyCode != 49 { onPlay?(programme, channel) } else { onOpen?(selected, programme, channel, cell.frame) }
         default: super.keyDown(with: event)
         }
@@ -312,19 +316,25 @@ final class GuideGridView: NSView {
 
     // MARK: Accessibility
 
+    override func accessibilitySelectedChildren() -> [Any]? {
+        guard let selected, let cell = cells[selected] else { return [] }
+        return element(selected, cell).map { [$0] } ?? []
+    }
+
+    private func element(_ spot: Spot, _ cell: Cell) -> NSAccessibilityElement? {
+        guard let programme = cell.programme else { return nil }
+        let channel = channels[spot.column], element = GuideElement()
+        element.setAccessibilityParent(self)
+        element.setAccessibilityRole(.cell)
+        element.setAccessibilityLabel([channel.name, programme.start.formatted(date: .omitted, time: .shortened), programme.title].joined(separator: ", "))
+        element.setAccessibilityFrameInParentSpace(cell.frame)
+        element.press = { [weak self] in self?.onPlay?(programme, channel) }
+        return element
+    }
+
     override func accessibilityChildren() -> [Any]? {
         let visible = visibleRect
-        return cells.filter { $0.value.frame.intersects(visible) }.sorted { ($0.key.column, $0.key.start) < ($1.key.column, $1.key.start) }.compactMap { spot, cell in
-            guard let programme = cell.programme else { return nil }
-            let channel = channels[spot.column]
-            let element = GuideElement()
-            element.setAccessibilityParent(self)
-            element.setAccessibilityRole(.cell)
-            element.setAccessibilityLabel([channel.name, programme.start.formatted(date: .omitted, time: .shortened), programme.title].joined(separator: ", "))
-            element.setAccessibilityFrameInParentSpace(cell.frame)
-            element.press = { [weak self] in self?.onPlay?(programme, channel) }
-            return element
-        }
+        return cells.filter { $0.value.frame.intersects(visible) }.sorted { ($0.key.column, $0.key.start) < ($1.key.column, $1.key.start) }.compactMap { element($0.key, $0.value) }
     }
 
     private final class GuideElement: NSAccessibilityElement {

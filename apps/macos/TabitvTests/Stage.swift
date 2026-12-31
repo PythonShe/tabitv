@@ -20,7 +20,7 @@ final class Stand {
         Settings.register()
         Settings.isMuted = true
         server = try await Task.detached { try await Provider.start() }.value
-        session = try Session(directory: folder)
+        session = Session(catalog: try await Catalog.open(folder))
         window = MainWindowController(session: session)
         window.window?.setContentSize(NSSize(width: 1280, height: 800))
         if let source {
@@ -74,6 +74,9 @@ final class Stand {
         view.cacheDisplay(in: view.bounds, to: image)
         try? image.representation(using: .png, properties: [:])?.write(to: folder.appending(path: name + ".png"))
     }
+
+    var split: NSSplitViewController? { window.window?.contentViewController as? NSSplitViewController }
+    var list: ChannelListViewController? { split?.splitViewItems[0].viewController as? ChannelListViewController }
 
     func find<T: NSView>(_ type: T.Type, in root: NSView? = nil, where matches: (T) -> Bool = { _ in true }) -> T? {
         guard let root = root ?? window.window?.contentView else { return nil }

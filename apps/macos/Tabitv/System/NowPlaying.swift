@@ -16,8 +16,8 @@ final class NowPlaying {
                 return MainActor.assumeIsolated { body(event) } ? .success : .commandFailed
             }
         }
-        on(center.playCommand) { _ in if session.player.isPausedByUser { session.togglePause() }; return session.now != nil }
-        on(center.pauseCommand) { _ in if !session.player.isPausedByUser { session.togglePause() }; return session.now != nil }
+        on(center.playCommand) { _ in session.setPaused(false); return session.now != nil }
+        on(center.pauseCommand) { _ in session.setPaused(true); return session.now != nil }
         on(center.togglePlayPauseCommand) { _ in session.togglePause(); return session.now != nil }
         on(center.nextTrackCommand) { _ in session.step(1); return true }
         on(center.previousTrackCommand) { _ in session.step(-1); return true }

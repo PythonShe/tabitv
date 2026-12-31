@@ -3,7 +3,7 @@ import TabiCatalog
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
-    private var session: Session!
+    private var session: Session?
     private var main: MainWindowController?
     private var settings: SettingsWindowController?
     private var nowPlaying: NowPlaying?
@@ -17,23 +17,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationDidFinishLaunching(_: Notification) {
-        do {
-            // Another folder, for trying things without touching the real one.
-            let directory = ProcessInfo.processInfo.environment["TABITV_DATA"].map { URL(filePath: $0) } ?? URL.applicationSupportDirectory.appending(path: "tabitv")
-            session = try Session(directory: directory)
-        } catch {
-            let alert = NSAlert()
-            alert.messageText = String(localized: "The channel list cannot be opened.")
-            alert.runModal()
-            return NSApp.terminate(nil)
-        }
-        let controller = MainWindowController(session: session)
-        main = controller
-        nowPlaying = NowPlaying(session: session)
-        controller.showWindow(nil)
-        NSApp.activate()
-        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.session.systemDidWake() } }
+        // Another folder, for trying things without touching the real one.
+        let directory = ProcessInfo.processInfo.environment["TABITV_DATA"].map { URL(filePath: $0) } ?? URL.applicationSupportDirectory.appending(path: "tabitv")
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.session?.systemDidWake() } }
         Task {
+            guard let catalog = try? await Catalog.open(directory) else {
+                let alert = NSAlert()
+                alert.messageText = String(localized: "The channel list cannot be opened.")
+                alert.runModal()
+                return NSApp.terminate(nil)
+            }
+            let session = Session(catalog: catalog), controller = MainWindowController(session: session)
+            self.session = session
+            main = controller
+            controller.onClose = { NSApp.terminate(nil) }
+            nowPlaying = NowPlaying(session: session)
+            controller.showWindow(nil)
+            NSApp.activate()
             await session.load()
             pending.forEach(open)
             pending = []
@@ -45,22 +45,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationShouldTerminate(_: NSApplication) -> NSApplication.TerminateReply {
         guard let session else { return .terminateNow }
-        Task {
-            // The provider should see the connection close, but quitting
-            // never waits long for it.
-            await withTaskGroup { group in
-                group.addTask { await session.shutDown() }
-                group.addTask { try? await Task.sleep(for: .seconds(1.5)) }
-                await group.next()
-                group.cancelAll()
-            }
+        main?.prepareToQuit()
+        // The provider should see the connection close, but quitting never
+        // waits long for it.
+        var hasReplied = false
+        func reply() {
+            guard !hasReplied else { return }
+            hasReplied = true
             NSApp.reply(toApplicationShouldTerminate: true)
         }
+        Task { await session.shutDown(); reply() }
+        Task { try? await Task.sleep(for: .seconds(1.5)); reply() }
         return .terminateLater
     }
 
     func application(_: NSApplication, open urls: [URL]) {
-        if main == nil { pending += urls } else { urls.forEach(open) }
+        if session?.hasLoadedChannels != true { pending += urls } else { urls.forEach(open) }
     }
 
     private func open(_ url: URL) {
@@ -78,6 +78,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc func showSettings(_: Any?) {
+        guard let session else { return }
         if settings == nil { settings = SettingsWindowController(session: session) }
         settings?.showWindow(nil)
     }

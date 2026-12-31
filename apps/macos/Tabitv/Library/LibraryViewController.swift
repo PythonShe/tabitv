@@ -17,6 +17,7 @@ final class LibraryViewController: NSViewController, NSCollectionViewDataSource,
     private var movies: [Movie] = []
     private var series: [Series] = []
     private var load: Task<Void, Never>?
+    private var isStale = false
     private var detail: SeriesViewController?
     /// Room for the picture in the corner, so that it never covers the end.
     var bottomInset: CGFloat = 0 { didSet { if bottomInset != oldValue { applyInset() } } }
@@ -28,8 +29,10 @@ final class LibraryViewController: NSViewController, NSCollectionViewDataSource,
             guard let self, isViewLoaded else { return }
             switch event {
             case .library: reload()
-            case .history: reloadUnfinished()
-            case .place: if session.place == .library { reloadUnfinished() }
+            // Marks and bars change with every save; the whole list only
+            // follows when somebody comes back to it.
+            case .history: isStale = true; if session.place == .library { reloadUnfinished() }
+            case .place: if session.place == .library, isStale { reload() }
             default: break
             }
         }
@@ -112,12 +115,16 @@ final class LibraryViewController: NSViewController, NSCollectionViewDataSource,
     private func reload() {
         load?.cancel()
         load = Task {
-            let catalog = session.catalog
+            let catalog = session.catalog, kind = kind
             let categories = (try? await kind == .movies ? catalog.movieCategories() : catalog.seriesCategories()) ?? []
-            if let current = chosen, !categories.contains(current) { chosen = nil }
-            if kind == .movies { movies = (try? await catalog.movies(category: chosen)) ?? [] } else { series = (try? await catalog.series(category: chosen)) ?? [] }
-            unfinished = (try? await catalog.unfinished()) ?? []
+            let chosen = chosen.flatMap { categories.contains($0) ? $0 : nil }
+            let movies = kind == .movies ? (try? await catalog.movies(category: chosen)) ?? [] : []
+            let series = kind == .series ? (try? await catalog.series(category: chosen)) ?? [] : []
+            let unfinished = (try? await catalog.unfinished()) ?? []
+            // All at once: the collection reads these while it scrolls.
             guard !Task.isCancelled else { return }
+            (self.chosen, self.movies, self.series, self.unfinished) = (chosen, movies, series, unfinished)
+            isStale = false
             category.removeAllItems()
             category.addItem(withTitle: String(localized: "All Categories"))
             category.menu?.addItem(.separator())
@@ -143,6 +150,8 @@ final class LibraryViewController: NSViewController, NSCollectionViewDataSource,
     @objc private func kindChanged() {
         kind = Kind(rawValue: kindControl.selectedSegment) ?? .movies
         chosen = nil
+        (movies, series) = ([], [])
+        collection.reloadData()
         reload()
     }
 
@@ -198,6 +207,7 @@ final class LibraryViewController: NSViewController, NSCollectionViewDataSource,
         case .unfinished(.episode(let e, let s)): cell.show("\(s.name) \(e.season)-\(e.number)", s.poster, progress: e.duration.map { e.resume / $0 }, isWatched: false)
         case nil: break
         }
+        cell.onPress = { [weak self] in self?.open(path) }
         return cell
     }
 
@@ -252,6 +262,7 @@ private final class LibraryCollectionView: NSCollectionView {
 
 private final class PosterItem: NSCollectionViewItem {
     static let id = NSUserInterfaceItemIdentifier("poster")
+    var onPress: (() -> Void)?
     private let poster = LogoView(), name = NSTextField(labelWithString: ""), bar = ProgressLine(), check = NSImageView()
 
     override func loadView() {
@@ -276,6 +287,7 @@ private final class PosterItem: NSCollectionViewItem {
         }
         root.setAccessibilityElement(true)
         root.setAccessibilityRole(.button)
+        root.onPress = { [unowned self] in onPress?() }
         view = root
     }
 
@@ -303,6 +315,7 @@ final class SeriesViewController: NSViewController, NSTableViewDataSource, NSTab
     private let table = NSTableView()
     private let spinner = NSProgressIndicator()
     private let empty = NSTextField(labelWithString: String(localized: "No Episodes"))
+    private let retry = NSButton()
     private var rows: [Row] = []
     var onBack: (() -> Void)?
 
@@ -310,7 +323,7 @@ final class SeriesViewController: NSViewController, NSTableViewDataSource, NSTab
         self.session = session
         self.series = series
         super.init(nibName: nil, bundle: nil)
-        session.observe(self) { [weak self] in if $0 == .history { self?.reload(fetch: false) } }
+        session.observe(self) { [weak self] in if $0 == .history, self?.rows.isEmpty == false { self?.reload(fetch: false) } }
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
@@ -344,8 +357,16 @@ final class SeriesViewController: NSViewController, NSTableViewDataSource, NSTab
         spinner.isDisplayedWhenStopped = false
         empty.textColor = .secondaryLabelColor
         empty.isHidden = true
+        retry.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: String(localized: "Try Again"))
+        retry.toolTip = String(localized: "Try Again")
+        retry.bezelStyle = .glass
+        retry.borderShape = .circle
+        retry.controlSize = .large
+        retry.target = self
+        retry.action = #selector(tryAgain)
+        retry.isHidden = true
         let root = NSView()
-        for view in [back, title, scroll, spinner, empty] as [NSView] { view.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(view) }
+        for view in [back, title, scroll, spinner, empty, retry] as [NSView] { view.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(view) }
         NSLayoutConstraint.activate([
             back.topAnchor.constraint(equalTo: root.topAnchor, constant: 12), back.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
             title.centerYAnchor.constraint(equalTo: back.centerYAnchor), title.leadingAnchor.constraint(equalTo: back.trailingAnchor, constant: 12), title.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -20),
@@ -353,6 +374,7 @@ final class SeriesViewController: NSViewController, NSTableViewDataSource, NSTab
             scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -10), scroll.bottomAnchor.constraint(equalTo: root.bottomAnchor),
             spinner.centerXAnchor.constraint(equalTo: root.centerXAnchor), spinner.centerYAnchor.constraint(equalTo: root.centerYAnchor),
             empty.centerXAnchor.constraint(equalTo: root.centerXAnchor), empty.centerYAnchor.constraint(equalTo: root.centerYAnchor),
+            retry.centerXAnchor.constraint(equalTo: root.centerXAnchor), retry.topAnchor.constraint(equalTo: empty.bottomAnchor, constant: 12),
         ])
         view = root
         reload(fetch: true)
@@ -361,12 +383,25 @@ final class SeriesViewController: NSViewController, NSTableViewDataSource, NSTab
     private func reload(fetch: Bool) {
         if rows.isEmpty { spinner.startAnimation(nil) }
         Task {
-            let episodes = (try? await fetch ? session.refresher.episodes(of: series) : session.catalog.storedEpisodes(of: series.id)) ?? []
+            var problem: String?
+            var episodes: [Episode] = []
+            do { episodes = try await fetch ? session.refresher.episodes(of: series) : session.catalog.storedEpisodes(of: series.id) } catch {
+                problem = SourceText.problem((error as? CatalogError) ?? .unreachable)
+                episodes = (try? await session.catalog.storedEpisodes(of: series.id)) ?? []
+            }
             spinner.stopAnimation(nil)
+            empty.stringValue = problem ?? String(localized: "No Episodes")
+            retry.isHidden = problem == nil || !episodes.isEmpty
             rows = Dictionary(grouping: episodes, by: \.season).sorted { $0.key < $1.key }.flatMap { [Row.season($0.key)] + $0.value.map(Row.episode) }
             empty.isHidden = !rows.isEmpty
             table.reloadData()
         }
+    }
+
+    @objc private func tryAgain() {
+        empty.isHidden = true
+        retry.isHidden = true
+        reload(fetch: true)
     }
 
     @objc private func goBack() { onBack?() }

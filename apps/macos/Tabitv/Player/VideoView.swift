@@ -16,6 +16,10 @@ final class VideoView: NSView {
     private var digits = ""
     private var digitTimer: Timer?
     private var swipe: CGFloat = 0
+    private var pinch: CGFloat = 0
+    private var voiceOver: NSKeyValueObservation?
+    /// A channel chosen in the guide says its name once the picture is back.
+    private var owesBanner = false
     private var feedLayer: CALayer?
 
     /// The controls came or went; the window's title bar goes with them.
@@ -31,6 +35,8 @@ final class VideoView: NSView {
             shadow = isTile ? { let s = NSShadow(); s.shadowBlurRadius = 16; s.shadowColor = .black.withAlphaComponent(0.4); return s }() : nil
             if isTile { setControls(false) }
             banner.isHidden = isTile
+            if !isTile, owesBanner, let now = session.now { banner.show(now, programme: session.programme) }
+            owesBanner = false
             needsLayout = true
         }
     }
@@ -64,7 +70,9 @@ final class VideoView: NSView {
         setAccessibilityLabel(String(localized: "Video"))
 
         session.observe(self) { [weak self] event in self?.handle(event) }
-        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(accessibilityChanged), name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
+        voiceOver = NSWorkspace.shared.observe(\.isVoiceOverEnabled) { [weak self] _, _ in
+            Task { @MainActor in if NSWorkspace.shared.isVoiceOverEnabled { self?.setControls(true) } else { self?.scheduleHide() } }
+        }
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
@@ -125,7 +133,8 @@ final class VideoView: NSView {
         switch event {
         case .now:
             controls.update()
-            status.update()
+            status.reset()
+            owesBanner = isTile
             if let now = session.now, !isTile { banner.show(now, programme: session.programme) } else { banner.hide(after: 0) }
         case .programme:
             controls.update()
@@ -134,15 +143,13 @@ final class VideoView: NSView {
             controls.update()
             status.update()
             if session.player.state == .playing { banner.hide(after: 2.5) }
-            if session.player.state == .paused { setControls(true) } else { scheduleHide() }
+            if session.player.state == .paused || NSWorkspace.shared.isVoiceOverEnabled { setControls(true) } else { scheduleHide() }
         case .tracks, .volume, .sources: controls.update()
         case .aspect: needsLayout = true
         case .minute: controls.update()
         default: break
         }
     }
-
-    @objc private func accessibilityChanged() { if NSWorkspace.shared.isVoiceOverEnabled { setControls(true) } }
 
     // MARK: Controls
 
@@ -175,11 +182,18 @@ final class VideoView: NSView {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 let point = self.convert(self.window?.mouseLocationOutsideOfEventStream ?? .zero, from: nil)
-                if self.mustStay || self.controls.frame.contains(point) { return self.scheduleHide() }
+                if self.mustStay || self.controls.frame.contains(point) || self.isPointerInTitleBar { return self.scheduleHide() }
                 self.setControls(false)
                 if self.bounds.contains(point), self.window?.isKeyWindow == true { NSCursor.setHiddenUntilMouseMoves(true) }
             }
         }
+    }
+
+    /// The title bar goes with the controls, so it counts as one of them.
+    private var isPointerInTitleBar: Bool {
+        guard let window else { return false }
+        let point = window.mouseLocationOutsideOfEventStream
+        return point.y > window.contentLayoutRect.maxY && NSRect(origin: .zero, size: window.frame.size).contains(point)
     }
 
     private func setControls(_ visible: Bool) {
@@ -218,10 +232,13 @@ final class VideoView: NSView {
     override func magnify(with event: NSEvent) {
         guard !isTile, let window else { return }
         let isFull = window.styleMask.contains(.fullScreen)
-        if event.phase == .ended || event.phase == .changed {
-            if !isFull, event.magnification > 0.15 { window.toggleFullScreen(nil) }
-            if isFull, event.magnification < -0.15 { window.toggleFullScreen(nil) }
-        }
+        if event.phase == .began { pinch = 0 }
+        let before = pinch
+        pinch += event.magnification
+        let limit: CGFloat = 0.15
+        // Once per gesture, when it passes the limit.
+        if !isFull, before <= limit, pinch > limit { window.toggleFullScreen(nil) }
+        if isFull, before >= -limit, pinch < -limit { window.toggleFullScreen(nil) }
     }
 
     override func scrollWheel(with event: NSEvent) {

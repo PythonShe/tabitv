@@ -121,6 +121,10 @@ final class AddSourceView: NSView, NSTextFieldDelegate {
 
     /// Fills in what was pasted, dropped or opened, and starts.
     func take(_ text: String) {
+        // The login asked for belongs to another server.
+        needsLogin = false
+        user.stringValue = ""
+        password.stringValue = ""
         field.stringValue = text.trimmingCharacters(in: .whitespacesAndNewlines)
         updateButtons()
         submit()
@@ -231,7 +235,7 @@ final class AddSourceSheet: NSViewController {
     init(session: Session) {
         content = AddSourceView(session: session, style: .sheet)
         super.init(nibName: nil, bundle: nil)
-        preferredContentSize = NSSize(width: 480, height: 156)
+        preferredContentSize = NSSize(width: 480, height: 190)
         content.onDone = { [weak self] in self.map { $0.presentingViewController?.dismiss($0) } }
     }
 

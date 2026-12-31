@@ -150,6 +150,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         if session.place == .watch { sidebarItem.isCollapsed = true }
     }
 
+    /// The list only stepped aside for full screen; it comes back next time.
+    func prepareToQuit() { if isFullScreen, sidebarWasOpen { sidebarItem.isCollapsed = false } }
+
+    /// The window is the app: with it goes the sound, whatever else is open.
+    func windowWillClose(_: Notification) { onClose?() }
+    var onClose: (() -> Void)?
+
     func windowDidEnterFullScreen(_: Notification) { updateImmersive() }
 
     func windowDidExitFullScreen(_: Notification) {
@@ -421,6 +428,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         let player = session.player, isOn = session.now != nil
+        // Arrows and Delete edit text while there is text to edit.
+        if window?.firstResponder is NSText, let key = item.keyEquivalent.unicodeScalars.first?.value, MainWindow.isEditingKey(key) { return false }
         switch item.action {
         case #selector(togglePlay(_:)):
             item.title = player.isPausedByUser || !isOn ? String(localized: "Play") : String(localized: "Pause")
@@ -436,7 +445,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         case #selector(channelUp(_:)), #selector(channelDown(_:)): return !session.channels.isEmpty
         case #selector(toggleFavorite(_:)):
             let id = session.now?.channel?.id
-            let isFavorite = id.flatMap { id in session.channels.first { $0.id == id } }?.isFavorite ?? session.now?.channel?.isFavorite ?? false
+            let isFavorite = session.now?.channel?.isFavorite ?? false
             item.title = isFavorite ? String(localized: "Remove from Favorites") : String(localized: "Add to Favorites")
             return id != nil
         case #selector(showWatch(_:)): item.state = session.place == .watch ? .on : .off
@@ -452,6 +461,20 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
 final class MainWindow: NSWindow {
     var onPaste: (() -> Bool)?
+
+    static func isEditingKey(_ key: UInt32) -> Bool {
+        [NSUpArrowFunctionKey, NSDownArrowFunctionKey, NSLeftArrowFunctionKey, NSRightArrowFunctionKey, 8, 127].contains(Int(key))
+    }
+
+    /// The menu has these keys for the player. While typing they move the
+    /// insertion point and delete, as everywhere else.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if let editor = firstResponder as? NSTextView, let key = event.charactersIgnoringModifiers?.unicodeScalars.first?.value, Self.isEditingKey(key) {
+            editor.keyDown(with: event)
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
 
     @objc func paste(_: Any?) { if onPaste?() != true { NSSound.beep() } }
 

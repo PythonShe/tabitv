@@ -26,6 +26,7 @@ final class GuideViewController: NSViewController {
             case .channels: showChannels()
             case .guide: grid.forget()
             case .minute: if !view.isHidden { grid.updateNow() }
+            case .place: if session.place == .guide { grid.updateNow() }
             default: break
             }
         }
@@ -76,6 +77,7 @@ final class GuideViewController: NSViewController {
     }
 
     private var shownDay: Date?
+    private var lastOrigin = CGPoint.zero
 
     @objc private func scrolled() {
         grid.update()
@@ -83,7 +85,9 @@ final class GuideViewController: NSViewController {
         axis.needsDisplay = true
         let day = GuideStyle.dayStart(grid.date(scroll.contentView.bounds.minY + 40))
         if day != shownDay { shownDay = day; onDay?(day) }
-        if popover?.isShown == true { popover?.close() }
+        // Only moving away from the programme closes its details.
+        let origin = scroll.contentView.bounds.origin
+        if origin != lastOrigin { lastOrigin = origin; if popover?.isShown == true { popover?.close() } }
     }
 
     /// Now stands a quarter down: a little of what was, much of what comes.
@@ -118,7 +122,7 @@ final class GuideViewController: NSViewController {
     private func play(_ programme: Programme, _ channel: Channel) {
         popover?.close()
         if programme.start > .now { return NSSound.beep() }
-        if programme.stop > .now { session.play(channel, at: .now) } else if channel.catchupDays > 0 { session.play(programme, on: channel) } else { return NSSound.beep() }
+        if programme.stop > .now { session.play(channel, at: .now) } else if channel.keeps(programme) { session.play(programme, on: channel) } else { return NSSound.beep() }
         session.show(.watch)
     }
 
@@ -268,7 +272,7 @@ final class ProgrammeDetailViewController: NSViewController {
         stack.spacing = 6
         if let subtitle = programme.subtitle { stack.addArrangedSubview(label(subtitle, .systemFont(ofSize: 13))) }
         if let summary = programme.summary { stack.addArrangedSubview(label(summary, .systemFont(ofSize: 13), lines: 14)) }
-        if programme.start <= .now, programme.stop > .now || channel.catchupDays > 0 {
+        if programme.start <= .now, programme.stop > .now || channel.keeps(programme) {
             let button = NSButton(title: "", image: NSImage(systemSymbolName: "play.fill", accessibilityDescription: String(localized: "Play")) ?? NSImage(), target: self, action: #selector(play))
             button.imagePosition = .imageOnly
             button.bezelStyle = .glass

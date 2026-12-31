@@ -1,7 +1,7 @@
 import AppKit
 import TabiCatalog
 
-final class SettingsWindowController: NSWindowController {
+final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     init(session: Session) {
         let tabs = NSTabViewController()
         tabs.tabStyle = .toolbar
@@ -17,10 +17,14 @@ final class SettingsWindowController: NSWindowController {
         window.toolbarStyle = .preference
         window.isReleasedWhenClosed = false
         super.init(window: window)
+        window.delegate = self
         window.center()
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    /// Closing is as good as Return for what was being typed.
+    func windowShouldClose(_ window: NSWindow) -> Bool { window.makeFirstResponder(nil) }
 }
 
 /// The sources with add, remove and refresh, and the details of one.
@@ -32,6 +36,9 @@ final class SourcesPane: NSViewController, NSTableViewDataSource, NSTableViewDel
     private let state = NSTextField(wrappingLabelWithString: "")
     private var form = NSGridView()
     private var sources: [Source] = []
+    /// The source in the form. The selection may already be elsewhere when
+    /// an edit ends.
+    private var shown: Int64?
 
     init(session: Session) {
         self.session = session
@@ -101,6 +108,10 @@ final class SourcesPane: NSViewController, NSTableViewDataSource, NSTableViewDel
 
     private func showDetails() {
         let source = selected
+        if shown != source?.id {
+            if [name, address, user, password, guide].contains(where: { $0.currentEditor() != nil }) { view.window?.makeFirstResponder(nil) }
+            shown = source?.id
+        }
         form.isHidden = source == nil
         buttons.setEnabled(source != nil, forSegment: 1)
         buttons.setEnabled(source != nil && !session.activity.contains(source!.id), forSegment: 2)
@@ -135,7 +146,13 @@ final class SourcesPane: NSViewController, NSTableViewDataSource, NSTableViewDel
         return cell
     }
 
+    override func viewWillDisappear() {
+        super.viewWillDisappear()
+        view.window?.makeFirstResponder(nil)
+    }
+
     @objc private func act() {
+        view.window?.makeFirstResponder(nil)
         switch buttons.selectedSegment {
         case 0: presentAsSheet(AddSourceSheet(session: session))
         case 1: confirmRemoval()
@@ -152,7 +169,7 @@ final class SourcesPane: NSViewController, NSTableViewDataSource, NSTableViewDel
         alert.addButton(withTitle: String(localized: "Cancel"))
         alert.beginSheetModal(for: window) { [session] answer in
             guard answer == .alertFirstButtonReturn else { return }
-            if session.now?.channel?.sourceID == source.id { session.stop() }
+            if session.now?.sourceID == source.id { session.stop() }
             Task {
                 await session.refresher.cancel(source.id)
                 try? await session.catalog.remove(source: source.id)
@@ -161,7 +178,7 @@ final class SourcesPane: NSViewController, NSTableViewDataSource, NSTableViewDel
     }
 
     @objc private func save() {
-        guard var source = selected else { return }
+        guard var source = session.sources.first(where: { $0.id == shown }) else { return }
         let old = source
         func text(_ field: NSTextField) -> String { field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) }
         if !text(name).isEmpty { source.name = text(name) }
@@ -172,7 +189,7 @@ final class SourcesPane: NSViewController, NSTableViewDataSource, NSTableViewDel
         let changed = source
         Task { [session] in
             try? await session.catalog.update(changed)
-            if changed.url != old.url || changed.username != old.username || changed.password != old.password || changed.customGuideURL != old.customGuideURL { try? await session.refresher.refresh(changed.id) }
+            if changed.url != old.url || changed.username != old.username || changed.password != old.password || changed.customGuideURL != old.customGuideURL { try? await session.refresher.restart(changed.id) }
         }
     }
 }

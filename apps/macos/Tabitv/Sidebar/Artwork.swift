@@ -7,8 +7,9 @@ final class Artwork {
     static let shared = Artwork()
 
     private let cache = NSCache<NSString, CGImage>()
-    private var running: [String: Task<CGImage?, Never>] = [:]
-    /// Addresses that failed, so that scrolling does not ask again and again.
+    private var running: [String: Task<Answer, Never>] = [:]
+    private enum Answer: Sendable { case image(CGImage), broken, unreachable }
+    /// Addresses with no picture behind them, so that scrolling does not ask again and again.
     private var failed: Set<String> = []
     private static let session: URLSession = {
         let config = URLSessionConfiguration.default
@@ -28,24 +29,31 @@ final class Artwork {
         let key = "\(pixels)|\(address)"
         if let hit = cache.object(forKey: key as NSString) { return hit }
         if failed.contains(address) { return nil }
-        if let task = running[key] { return await task.value }
+        if let task = running[key] { if case .image(let image) = await task.value { return image } else { return nil } }
         guard let url = URL(string: address, encodingInvalidCharacters: true), ["http", "https"].contains(url.scheme?.lowercased()) else { return nil }
         let task = Task.detached(priority: .utility) { await Self.load(url, pixels: pixels) }
         running[key] = task
-        let image = await task.value
+        let answer = await task.value
         running[key] = nil
-        if let image { cache.setObject(image, forKey: key as NSString, cost: image.bytesPerRow * image.height) } else { failed.insert(address) }
-        return image
+        switch answer {
+        case .image(let image):
+            cache.setObject(image, forKey: key as NSString, cost: image.bytesPerRow * image.height)
+            return image
+        case .broken: failed.insert(address)
+        case .unreachable: break
+        }
+        return nil
     }
 
-    private nonisolated static func load(_ url: URL, pixels: Int) async -> CGImage? {
-        guard let (data, response) = try? await session.data(from: url), (response as? HTTPURLResponse)?.statusCode == 200, data.count < 20 << 20,
-              let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
+    private nonisolated static func load(_ url: URL, pixels: Int) async -> Answer {
+        // Without a network it is no fault of the picture.
+        guard let (data, response) = try? await session.data(from: url), let status = (response as? HTTPURLResponse)?.statusCode, status < 500 else { return .unreachable }
+        guard status == 200, data.count < 20 << 20, let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else { return .broken }
         // Decoded here and small, so the main thread only places it.
         return CGImageSourceCreateThumbnailAtIndex(source, 0, [
             kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: pixels,
             kCGImageSourceShouldCacheImmediately: true, kCGImageSourceCreateThumbnailWithTransform: true,
-        ] as CFDictionary)
+        ] as CFDictionary).map(Answer.image) ?? .broken
     }
 }
 
@@ -89,12 +97,12 @@ final class LogoView: NSView {
     }
 
     func show(_ address: String?, name: String) {
-        guard address != self.address || address == nil else { return }
+        letter.stringValue = name.first { $0.isLetter || $0.isNumber }.map { String($0).uppercased() } ?? ""
+        guard address != self.address || address == nil || image.contents == nil else { return }
         task?.cancel()
         self.address = address
         let pixels = Int(max(bounds.width, bounds.height, 44) * 2)
         let bucket = pixels <= 128 ? 128 : 480
-        letter.stringValue = name.first { $0.isLetter || $0.isNumber }.map { String($0).uppercased() } ?? ""
         set(address.flatMap { Artwork.shared.cached($0, pixels: bucket) })
         guard let address, image.contents == nil else { return }
         task = Task { [weak self] in

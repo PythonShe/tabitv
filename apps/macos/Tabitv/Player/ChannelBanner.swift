@@ -81,6 +81,8 @@ final class ChannelBanner: NSView {
 
 final class FlippedView: NSView {
     var onLayout: ((CGSize) -> Void)?
+    var onPress: (() -> Void)?
+    override func accessibilityPerformPress() -> Bool { onPress?(); return onPress != nil }
     override var isFlipped: Bool { true }
     override func layout() { super.layout(); onLayout?(bounds.size) }
 }

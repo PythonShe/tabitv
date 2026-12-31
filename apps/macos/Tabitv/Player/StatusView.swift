@@ -49,7 +49,14 @@ final class StatusView: NSView {
         retry.frame = CGRect(x: middle.x - 20, y: middle.y - 56, width: 40, height: 40)
     }
 
+    /// Another channel starts its own waiting.
+    func reset() {
+        show(nil, canRetry: false)
+        update()
+    }
+
     func update() {
+        if session.now != nil, let failure = session.failure { return show(Self.text(for: failure), canRetry: true) }
         switch session.player.state {
         case _ where session.now == nil: show(nil, canRetry: false)
         case .failed(let error): show(Self.text(for: error), canRetry: true)
