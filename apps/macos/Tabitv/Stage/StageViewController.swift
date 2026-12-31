@@ -97,6 +97,8 @@ final class StageViewController: NSViewController {
     private func updateWelcome() {
         guard isViewLoaded else { return }
         if session.sources.isEmpty, welcome == nil {
+            // The last source was removed from somewhere else.
+            if session.place != .watch { session.show(.watch) }
             let view = AddSourceView(session: session, style: .welcome)
             self.view.addSubview(view)
             welcome = view

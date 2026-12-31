@@ -35,6 +35,8 @@ final class AddSourceView: NSView, NSTextFieldDelegate {
             f.cell?.usesSingleLineMode = true
             f.cell?.isScrollable = true
             f.contentType = f === user ? .username : f === password ? .password : .URL
+            // The placeholder is gone as soon as there is text.
+            f.setAccessibilityLabel(f.placeholderString)
         }
         choose.image = NSImage(systemSymbolName: "folder", accessibilityDescription: String(localized: "Open File"))
         choose.toolTip = String(localized: "Open File")
@@ -69,18 +71,25 @@ final class AddSourceView: NSView, NSTextFieldDelegate {
 
     func focus() { window?.makeFirstResponder(field) }
 
+    /// Every control at its own height, in the middle of its line and with
+    /// its visible edges where they are asked for.
+    private func place(_ view: NSView, _ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat) {
+        let own = min(view.intrinsicContentSize.height, height)
+        view.frame = view.frame(forAlignmentRect: CGRect(x: x, y: y + ((height - own) / 2).rounded(), width: width, height: own))
+    }
+
     override func layout() {
         super.layout()
         let width: CGFloat = 440, height: CGFloat = 30
         let x = ((bounds.width - width) / 2).rounded()
         // The login fields have their place from the start: nothing jumps.
         var y = style == .welcome ? ((bounds.height - 70) / 2).rounded() : 20
-        field.frame = CGRect(x: x, y: y, width: width - 46, height: height)
-        choose.frame = CGRect(x: x + width - 40, y: y, width: 40, height: height)
+        place(field, x, y, width - 50, height)
+        place(choose, x + width - 40, y, 40, height)
         y += height + 10
         if style == .welcome { return layoutWelcome(x, y, width, height) }
-        user.frame = CGRect(x: x, y: y, width: (width - 10) / 2, height: height)
-        password.frame = CGRect(x: x + (width + 10) / 2, y: y, width: (width - 10) / 2, height: height)
+        place(user, x, y, (width - 10) / 2, height)
+        place(password, x + (width + 10) / 2, y, (width - 10) / 2, height)
         user.isHidden = !needsLogin
         password.isHidden = !needsLogin
         problem.frame = CGRect(x: x, y: needsLogin ? y + height + 8 : y, width: width, height: 34)
@@ -88,8 +97,8 @@ final class AddSourceView: NSView, NSTextFieldDelegate {
         add.sizeToFit()
         cancel.sizeToFit()
         let button = max(add.frame.width, cancel.frame.width, 80)
-        add.frame = CGRect(x: x + width - button, y: y, width: button, height: height)
-        cancel.frame = CGRect(x: x + width - 2 * button - 10, y: y, width: button, height: height)
+        place(add, x + width - button, y, button, height)
+        place(cancel, x + width - 2 * button - 10, y, button, height)
         spinner.frame = CGRect(x: (cancel.isHidden ? add.frame.minX : cancel.frame.minX) - 28, y: y + 7, width: 16, height: 16)
     }
 
@@ -97,9 +106,9 @@ final class AddSourceView: NSView, NSTextFieldDelegate {
     private func layoutWelcome(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat) {
         add.sizeToFit()
         let button = max(add.frame.width, 90), login = (width - button - 20) / 2
-        user.frame = CGRect(x: x, y: y, width: login, height: height)
-        password.frame = CGRect(x: x + login + 10, y: y, width: login, height: height)
-        add.frame = CGRect(x: x + width - button, y: y, width: button, height: height)
+        place(user, x, y, login, height)
+        place(password, x + login + 10, y, login, height)
+        place(add, x + width - button, y, button, height)
         user.isHidden = !needsLogin
         password.isHidden = !needsLogin
         spinner.frame = CGRect(x: x + width + 12, y: y + 7, width: 16, height: 16)
@@ -108,6 +117,9 @@ final class AddSourceView: NSView, NSTextFieldDelegate {
 
     func controlTextDidChange(_ note: Notification) {
         problem.stringValue = ""
+        // A server that does not answer takes a minute to give up. Whoever
+        // sees the mistake corrects it at once.
+        stop()
         if note.object as? NSTextField === field, needsLogin { needsLogin = false }
         updateButtons()
     }
@@ -115,8 +127,17 @@ final class AddSourceView: NSView, NSTextFieldDelegate {
     private func updateButtons() {
         let isReady = !field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (!needsLogin || !user.stringValue.isEmpty)
         add.isEnabled = isReady && work == nil
-        field.isEnabled = work == nil
-        choose.isEnabled = work == nil
+    }
+
+    private func stop() {
+        work?.cancel()
+        work = nil
+        spinner.stopAnimation(nil)
+    }
+
+    private func fail(_ error: CatalogError) {
+        problem.stringValue = SourceText.problem(error)
+        NSAccessibility.post(element: problem, notification: .announcementRequested, userInfo: [.announcement: problem.stringValue, .priority: NSAccessibilityPriorityLevel.high.rawValue])
     }
 
     /// Fills in what was pasted, dropped or opened, and starts.
@@ -137,23 +158,19 @@ final class AddSourceView: NSView, NSTextFieldDelegate {
         let text = field.stringValue, name = needsLogin ? user.stringValue : nil, secret = needsLogin ? password.stringValue : nil
         work = Task {
             defer {
-                work = nil
-                spinner.stopAnimation(nil)
-                updateButtons()
-                // A disabled field loses the focus; whoever has to correct
-                // something gets it back.
-                if !problem.stringValue.isEmpty, let window, window.firstResponder === window { window.makeFirstResponder(needsLogin ? password : field) }
+                // Cancelled, there may be another one by now.
+                if !Task.isCancelled { stop(); updateButtons() }
             }
             do {
-                switch try await SourceDetector().detect(text, username: name, password: secret) {
+                let found = try await SourceDetector().detect(text, username: name, password: secret)
+                try Task.checkCancellation()
+                switch found {
                 case .source(let source): try await save(source)
                 case .needsLogin:
                     needsLogin = true
                     window?.makeFirstResponder(user)
                 }
-            } catch is CancellationError {} catch {
-                problem.stringValue = SourceText.problem((error as? CatalogError) ?? .unreachable)
-            }
+            } catch { if !Task.isCancelled { fail((error as? CatalogError) ?? .unreachable) } }
         }
         updateButtons()
     }
@@ -167,7 +184,7 @@ final class AddSourceView: NSView, NSTextFieldDelegate {
     }
 
     @objc private func close() {
-        work?.cancel()
+        stop()
         onDone?()
     }
 
@@ -182,18 +199,37 @@ final class AddSourceView: NSView, NSTextFieldDelegate {
     }
 
     func take(file url: URL) {
+        problem.stringValue = ""
         Task {
             do {
+                guard try await SourceDetector.isPlaylist(file: url) else { return fail(.notAPlaylist) }
                 let bookmark = try await Self.bookmark(url)
                 try await save(Source(kind: .file, name: url.deletingPathExtension().lastPathComponent, url: "", bookmark: bookmark))
-            } catch { problem.stringValue = SourceText.problem(CatalogError.notFound) }
+            } catch { fail(.notFound) }
         }
     }
 
     /// The file may be on a server that is asleep.
     @concurrent private static func bookmark(_ url: URL) async throws -> Data { try url.bookmarkData(options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess]) }
 
-    override func draggingEntered(_ info: any NSDraggingInfo) -> NSDragOperation { info.draggingPasteboard.canReadObject(forClasses: [NSURL.self, NSString.self]) ? .copy : [] }
+    private var isTarget = false { didSet { if isTarget != oldValue { needsDisplay = true } } }
+
+    override func draw(_: NSRect) {
+        guard isTarget else { return }
+        let area = field.frame.union(add.frame).insetBy(dx: -16, dy: -16)
+        NSColor.controlAccentColor.setStroke()
+        let line = NSBezierPath(roundedRect: area, xRadius: 14, yRadius: 14)
+        line.lineWidth = 3
+        line.stroke()
+    }
+
+    override func draggingEntered(_ info: any NSDraggingInfo) -> NSDragOperation {
+        isTarget = info.draggingPasteboard.canReadObject(forClasses: [NSURL.self, NSString.self])
+        return isTarget ? .copy : []
+    }
+
+    override func draggingExited(_: (any NSDraggingInfo)?) { isTarget = false }
+    override func draggingEnded(_: any NSDraggingInfo) { isTarget = false }
 
     override func performDragOperation(_ info: any NSDraggingInfo) -> Bool {
         let board = info.draggingPasteboard

@@ -60,7 +60,19 @@ public struct SourceDetector: Sendable {
 
     private func isPlaylist(_ url: URL) async throws -> Bool {
         // Only the beginning is read: the address may be an endless stream.
-        let head = try await downloader.head(of: url)
+        Self.isPlaylist(try await downloader.head(of: url))
+    }
+
+    /// Whether a file on this Mac is one, by its beginning.
+    @concurrent public static func isPlaylist(file: URL) async throws -> Bool {
+        let opened = file.startAccessingSecurityScopedResource()
+        defer { if opened { file.stopAccessingSecurityScopedResource() } }
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        return isPlaylist(try handle.read(upToCount: 64 << 10) ?? Data())
+    }
+
+    private static func isPlaylist(_ head: Data) -> Bool {
         // A bare transport stream works as a channel of its own.
         if head.starts(with: [0x1F, 0x8B]) || Importer.isTransportStream(head) { return true }
         let text = String(decoding: head, as: UTF8.self)
