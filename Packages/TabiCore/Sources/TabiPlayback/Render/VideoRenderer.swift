@@ -1,0 +1,375 @@
+import CoreGraphics
+import CoreVideo
+import Foundation
+import Metal
+import MetalFX
+import QuartzCore
+import simd
+
+/// Something drawn over the picture, placed in fractions of it.
+struct Overlay: @unchecked Sendable {
+    var image: CGImage
+    var rect: CGRect
+}
+
+/// Where the renderer gets its pictures. Called on the display thread.
+protocol FrameSource: AnyObject, Sendable {
+    /// The picture to show at `hostTime`, or nil to keep the current one.
+    func nextFrame(hostTime: CFTimeInterval, halfRefresh: TimeInterval) -> VideoFrame?
+    /// The captions for `hostTime`, with a number that changes when they do.
+    func overlays(hostTime: CFTimeInterval, pictureSize: CGSize) -> (version: Int, items: [Overlay])
+}
+
+/// Draws finished pictures into a Metal layer, paced by the display.
+///
+/// The layer always has the shape of the picture, so letterboxing is the
+/// view's job and resizing a window never waits for a new drawable.
+public final class VideoRenderer: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendable {
+    public let layer = CAMetalLayer()
+
+    private let gpu: GPU
+    private let convert: any MTLComputePipelineState
+    private let present: any MTLRenderPipelineState
+    private let overlay: any MTLRenderPipelineState
+    private let lock = NSLock()
+    private var thread: Thread?
+    private var link: CAMetalDisplayLink?
+
+    // Guarded by `lock`.
+    private weak var source: (any FrameSource)?
+    private var needsRedraw = true
+    private var wantsClear = false
+    private var enhance = true
+
+    // Display thread only.
+    private var frame: VideoFrame?
+    private var picture: (any MTLTexture)?
+    private var scaled: (any MTLTexture)?
+    private var scaler: (any MTLFXSpatialScaler)?
+    private var scalerKey: [Int] = []
+    private var layerTransfer: ColorInfo.Transfer?
+    private var overlayTextures: [(texture: any MTLTexture, rect: CGRect)] = []
+    private var overlayVersion = -1
+    private var frameIndex: UInt32 = 0
+    private var lastTimestamp: CFTimeInterval = 0
+    private var _presented = 0
+
+    private static let pixelFormat = MTLPixelFormat.bgr10a2Unorm
+
+    override public convenience init() {
+        self.init(gpu: GPU.shared)!
+    }
+
+    init?(gpu: GPU?) {
+        guard let gpu, let convert = gpu.computePipeline("convert_color") else { return nil }
+        func pipeline(_ fragment: String, blend: Bool) -> (any MTLRenderPipelineState)? {
+            let d = MTLRenderPipelineDescriptor()
+            d.vertexFunction = gpu.library.makeFunction(name: "quad_vertex")
+            d.fragmentFunction = gpu.library.makeFunction(name: fragment)
+            let target = d.colorAttachments[0]!
+            target.pixelFormat = Self.pixelFormat
+            if blend {
+                target.isBlendingEnabled = true
+                target.sourceRGBBlendFactor = .one
+                target.destinationRGBBlendFactor = .oneMinusSourceAlpha
+                target.sourceAlphaBlendFactor = .one
+                target.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+            }
+            return try? gpu.device.makeRenderPipelineState(descriptor: d)
+        }
+        guard let present = pipeline("present_fragment", blend: false),
+              let overlay = pipeline("overlay_fragment", blend: true) else { return nil }
+        self.gpu = gpu
+        self.convert = convert
+        self.present = present
+        self.overlay = overlay
+        super.init()
+        layer.device = gpu.device
+        layer.pixelFormat = Self.pixelFormat
+        layer.framebufferOnly = true
+        layer.maximumDrawableCount = 3
+        layer.allowsNextDrawableTimeout = true
+        layer.isOpaque = true
+        layer.contentsGravity = .resize
+        layer.colorspace = CGColorSpace(name: CGColorSpace.itur_709)
+    }
+
+    deinit { stop() }
+
+    /// Pictures drawn so far.
+    public var presentedFrames: Int { lock.withLock { _presented } }
+
+    func setSource(_ source: (any FrameSource)?) {
+        lock.withLock {
+            self.source = source
+            wantsClear = true
+            needsRedraw = true
+        }
+    }
+
+    func setEnhance(_ on: Bool) {
+        lock.withLock { enhance = on; needsRedraw = true }
+    }
+
+    /// Call after changing the size of the layer.
+    public func setDrawableSize(_ size: CGSize) {
+        guard size.width >= 1, size.height >= 1, layer.drawableSize != size else { return }
+        layer.drawableSize = size
+        lock.withLock { needsRedraw = true }
+    }
+
+    public func start() {
+        guard thread == nil else { return }
+        let thread = Thread { [weak self] in
+            guard let link = self?.makeLink() else { return }
+            link.add(to: .current, forMode: .default)
+            while !Thread.current.isCancelled {
+                autoreleasepool { _ = RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.25)) }
+            }
+            link.invalidate()
+        }
+        thread.name = "tabitv.display"
+        thread.qualityOfService = .userInteractive
+        self.thread = thread
+        thread.start()
+    }
+
+    public func stop() {
+        thread?.cancel()
+        thread = nil
+    }
+
+    private func makeLink() -> CAMetalDisplayLink {
+        let link = CAMetalDisplayLink(metalLayer: layer)
+        link.delegate = self
+        // Two refreshes leave the GPU enough time at 165 Hz; the clock maps
+        // to the presentation time, so this does not affect sync.
+        link.preferredFrameLatency = 2
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 240, preferred: 120)
+        self.link = link
+        return link
+    }
+
+    // MARK: Display thread
+
+    public func metalDisplayLink(_ link: CAMetalDisplayLink, needsUpdate update: CAMetalDisplayLink.Update) {
+        let interval = lastTimestamp > 0 ? update.targetPresentationTimestamp - lastTimestamp : 1 / 60
+        lastTimestamp = update.targetPresentationTimestamp
+        let half = min(max(interval, 1 / 240), 1 / 30) / 2
+        let (source, redraw, clear, enhance) = lock.withLock {
+            defer { needsRedraw = false; wantsClear = false }
+            return (self.source, needsRedraw, wantsClear, self.enhance)
+        }
+        if clear {
+            frame = nil
+            overlayTextures = []
+            overlayVersion = -1
+        }
+        var dirty = redraw
+        if let next = source?.nextFrame(hostTime: update.targetPresentationTimestamp, halfRefresh: half) {
+            frame = next
+            dirty = true
+        }
+        if let source, frame != nil {
+            let size = CGSize(width: update.drawable.texture.width, height: update.drawable.texture.height)
+            let current = source.overlays(hostTime: update.targetPresentationTimestamp, pictureSize: size)
+            if current.version != overlayVersion {
+                overlayVersion = current.version
+                overlayTextures = current.items.compactMap { item in makeTexture(item.image).map { ($0, item.rect) } }
+                dirty = true
+            }
+        }
+        guard dirty, let commands = gpu.queue.makeCommandBuffer() else { return }
+        draw(frame, to: update.drawable.texture, enhance: enhance, commands: commands)
+        commands.present(update.drawable)
+        commands.commit()
+        if frame != nil { lock.withLock { _presented += 1 } }
+    }
+
+    /// Draws one picture. Also the entry point for offscreen tests.
+    func draw(_ frame: VideoFrame?, to target: any MTLTexture, enhance: Bool, commands: any MTLCommandBuffer) {
+        guard let frame, let planes = gpu.planes(of: frame.pixelBuffer), let picture = pictureTexture(frame) else {
+            clear(target, commands)
+            return
+        }
+        updateLayer(for: frame.color)
+        frameIndex &+= 1
+
+        if let encoder = commands.makeComputeCommandEncoder() {
+            var params = Self.colorParams(frame.color, tenBit: frame.isTenBit, width: frame.width)
+            encoder.setComputePipelineState(convert)
+            encoder.setTexture(planes.luma, index: 0)
+            encoder.setTexture(planes.chroma, index: 1)
+            encoder.setTexture(picture, index: 2)
+            encoder.setBytes(&params, length: MemoryLayout<ColorParams>.stride, index: 0)
+            encoder.dispatchThreads(MTLSize(width: picture.width, height: picture.height, depth: 1),
+                                    threadsPerThreadgroup: MTLSize(width: 32, height: 8, depth: 1))
+            encoder.endEncoding()
+        }
+
+        var shown = picture
+        let grows = target.width > picture.width && target.height > picture.height
+        if enhance, grows, frame.color.transfer == .sdr, let output = upscale(picture, width: target.width, height: target.height, commands) {
+            shown = output
+        }
+
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = target
+        pass.colorAttachments[0].loadAction = .dontCare
+        pass.colorAttachments[0].storeAction = .store
+        guard let encoder = commands.makeRenderCommandEncoder(descriptor: pass) else { return }
+        var full = SIMD4<Float>(-1, 1, 2, 2)
+        var params = PresentParams(
+            sourceSize: SIMD2(Float(shown.width), Float(shown.height)),
+            targetSize: SIMD2(Float(target.width), Float(target.height)),
+            filterMode: shown.width == target.width && shown.height == target.height ? 0 : 1,
+            ditherAmount: 1.0 / 1023, frameIndex: frameIndex
+        )
+        encoder.setRenderPipelineState(present)
+        encoder.setVertexBytes(&full, length: 16, index: 0)
+        encoder.setFragmentTexture(shown, index: 0)
+        encoder.setFragmentBytes(&params, length: MemoryLayout<PresentParams>.stride, index: 0)
+        encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+
+        // Reference white, so captions do not glare in HDR.
+        var white: Float = switch frame.color.transfer { case .sdr: 1; case .hlg: 0.75; case .pq: 0.58 }
+        for item in overlayTextures {
+            var rect = SIMD4<Float>(Float(item.rect.minX * 2 - 1), Float(1 - item.rect.minY * 2),
+                                    Float(item.rect.width * 2), Float(item.rect.height * 2))
+            encoder.setRenderPipelineState(overlay)
+            encoder.setVertexBytes(&rect, length: 16, index: 0)
+            encoder.setFragmentTexture(item.texture, index: 0)
+            encoder.setFragmentBytes(&white, length: 4, index: 0)
+            encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        }
+        encoder.endEncoding()
+        commands.addCompletedHandler { _ in withExtendedLifetime(planes) {} }
+    }
+
+    private func clear(_ target: any MTLTexture, _ commands: any MTLCommandBuffer) {
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = target
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+        pass.colorAttachments[0].storeAction = .store
+        commands.makeRenderCommandEncoder(descriptor: pass)?.endEncoding()
+    }
+
+    private func pictureTexture(_ frame: VideoFrame) -> (any MTLTexture)? {
+        if let picture, picture.width == frame.width, picture.height == frame.height { return picture }
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: frame.width, height: frame.height, mipmapped: false)
+        d.storageMode = .private
+        d.usage = [.shaderRead, .shaderWrite, .renderTarget]
+        picture = gpu.device.makeTexture(descriptor: d)
+        return picture
+    }
+
+    private func upscale(_ input: any MTLTexture, width: Int, height: Int, _ commands: any MTLCommandBuffer) -> (any MTLTexture)? {
+        let key = [input.width, input.height, width, height]
+        if scalerKey != key {
+            scalerKey = key
+            scaler = nil
+            scaled = nil
+            let d = MTLFXSpatialScalerDescriptor()
+            d.inputWidth = input.width
+            d.inputHeight = input.height
+            d.outputWidth = width
+            d.outputHeight = height
+            d.colorTextureFormat = .rgba16Float
+            d.outputTextureFormat = .rgba16Float
+            d.colorProcessingMode = .perceptual
+            if MTLFXSpatialScalerDescriptor.supportsDevice(gpu.device), let made = d.makeSpatialScaler(device: gpu.device) {
+                let t = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: width, height: height, mipmapped: false)
+                t.storageMode = .private
+                t.usage = [made.outputTextureUsage, .shaderRead]
+                scaled = gpu.device.makeTexture(descriptor: t)
+                scaler = made
+            }
+        }
+        guard let scaler, let scaled else { return nil }
+        scaler.colorTexture = input
+        scaler.outputTexture = scaled
+        scaler.inputContentWidth = input.width
+        scaler.inputContentHeight = input.height
+        scaler.encode(commandBuffer: commands)
+        return scaled
+    }
+
+    private func makeTexture(_ image: CGImage) -> (any MTLTexture)? {
+        let width = image.width, height = image.height
+        guard width > 0, height > 0, let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4, space: space,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: width, height: height, mipmapped: false)
+        d.usage = .shaderRead
+        guard let texture = gpu.device.makeTexture(descriptor: d), let data = context.data else { return nil }
+        texture.replace(region: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0, withBytes: data, bytesPerRow: width * 4)
+        return texture
+    }
+
+    /// HDR signals go to the layer as they are, tagged with their standard;
+    /// the system maps them to what the display can do.
+    private func updateLayer(for color: ColorInfo) {
+        guard layerTransfer != color.transfer else { return }
+        layerTransfer = color.transfer
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        switch color.transfer {
+        case .sdr:
+            layer.wantsExtendedDynamicRangeContent = false
+            layer.edrMetadata = nil
+            layer.colorspace = CGColorSpace(name: color.wideGamut ? CGColorSpace.itur_2020 : CGColorSpace.itur_709)
+        case .hlg:
+            layer.wantsExtendedDynamicRangeContent = true
+            layer.edrMetadata = .hlg
+            layer.colorspace = CGColorSpace(name: CGColorSpace.itur_2100_HLG)
+        case .pq:
+            layer.wantsExtendedDynamicRangeContent = true
+            layer.edrMetadata = .hdr10(minLuminance: 0.005, maxLuminance: 1000, opticalOutputScale: 100)
+            layer.colorspace = CGColorSpace(name: CGColorSpace.itur_2100_PQ)
+        }
+        CATransaction.commit()
+    }
+
+    // MARK: Shader parameters
+
+    struct ColorParams {
+        var toRGB: simd_float4x4
+        var chromaOffset: SIMD2<Float>
+        var padding = SIMD2<Float>()
+    }
+
+    private struct PresentParams {
+        var sourceSize: SIMD2<Float>
+        var targetSize: SIMD2<Float>
+        var filterMode: UInt32
+        var ditherAmount: Float
+        var frameIndex: UInt32
+        var padding: UInt32 = 0
+    }
+
+    static func colorParams(_ color: ColorInfo, tenBit: Bool, width: Int) -> ColorParams {
+        let (kr, kb): (Float, Float) = switch color.matrix {
+        case .bt601: (0.299, 0.114)
+        case .bt709: (0.2126, 0.0722)
+        case .bt2020: (0.2627, 0.0593)
+        }
+        let kg = 1 - kr - kb
+        // 10-bit samples sit in the high bits of 16.
+        let peak: Float = tenBit ? 1023 * 64 / 65535 : 1
+        let unit: Float = tenBit ? 4 * 64 / 65535 : 1 / 255
+        let yOffset = color.fullRange ? 0 : 16 * unit
+        let yScale = color.fullRange ? 1 / peak : 1 / (219 * unit)
+        let cOffset = 128 * unit
+        let cScale = color.fullRange ? 1 / peak : 1 / (224 * unit)
+        let r = 2 * (1 - kr) * cScale, b = 2 * (1 - kb) * cScale
+        let gb = 2 * kb * (1 - kb) / kg * cScale, gr = 2 * kr * (1 - kr) / kg * cScale
+        let y = SIMD4<Float>(yScale, yScale, yScale, 0)
+        let cb = SIMD4<Float>(0, -gb, b, 0)
+        let cr = SIMD4<Float>(r, -gr, 0, 0)
+        let offset = -(y * yOffset + cb * cOffset + cr * cOffset)
+        // Chroma sits on the left luma sample of each pair.
+        return ColorParams(toRGB: simd_float4x4(y, cb, cr, offset), chromaOffset: SIMD2(0.5 / Float(max(1, width)), 0))
+    }
+}

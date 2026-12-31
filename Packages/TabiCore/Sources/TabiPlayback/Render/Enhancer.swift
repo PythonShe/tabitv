@@ -1,0 +1,183 @@
+import CoreMedia
+import CoreVideo
+import Foundation
+import VideoToolbox
+
+private extension VTFrameProcessor {
+    /// Runs one frame and waits. For the engine's own threads, which have
+    /// nothing else to do meanwhile.
+    func run(_ parameters: any VTFrameProcessorParameters) -> Bool {
+        final class Outcome: @unchecked Sendable { var ok = false }
+        let done = DispatchSemaphore(value: 0)
+        let outcome = Outcome()
+        process(parameters: parameters) { _, error in
+            outcome.ok = error == nil
+            done.signal()
+        }
+        done.wait()
+        return outcome.ok
+    }
+}
+
+/// Apple's temporal noise filter. Broadcast MPEG-2 and low bitrate streams
+/// carry mosquito noise around captions and edges; the filter compares
+/// neighbouring pictures and removes what does not belong.
+///
+/// It looks two pictures ahead, so output runs two behind input.
+final class NoiseFilter {
+    /// Gentle on purpose: film grain and faces should survive.
+    static let strength: Float = 0.35
+
+    private struct Item {
+        var frame: VideoFrame
+        var compressed: VTFrameProcessorFrame
+    }
+
+    private let processor = VTFrameProcessor()
+    private let transfer: VTPixelTransferSession
+    private let configuration: VTTemporalNoiseFilterConfiguration
+    private let inputPool = PixelBufferPool()
+    private let outputPool = PixelBufferPool()
+    private let format: OSType
+    private let nextCount: Int
+    private let previousCount: Int
+    private var window: [Item] = []
+    private var index = 0
+    private var isFresh = true
+    let width: Int, height: Int, isTenBit: Bool
+
+    static func supports(width: Int, height: Int) -> Bool {
+        guard VTTemporalNoiseFilterConfiguration.isSupported,
+              let low = VTTemporalNoiseFilterConfiguration.minimumDimensions else { return false }
+        // 4K takes most of a frame's time and arrives clean enough.
+        return width >= low.width && height >= low.height && width <= 1920 && height <= 1088
+    }
+
+    /// Starting a session can take a while. Never on the main thread.
+    init?(width: Int, height: Int, isTenBit: Bool) {
+        format = isTenBit ? kCVPixelFormatType_Lossless_420YpCbCr10PackedBiPlanarVideoRange
+            : kCVPixelFormatType_Lossless_420YpCbCr8BiPlanarVideoRange
+        guard Self.supports(width: width, height: height),
+              let configuration = VTTemporalNoiseFilterConfiguration(frameWidth: width, frameHeight: height, sourcePixelFormat: format)
+        else { return nil }
+        var session: VTPixelTransferSession?
+        VTPixelTransferSessionCreate(allocator: nil, pixelTransferSessionOut: &session)
+        guard let session else { return nil }
+        do { try processor.startSession(configuration: configuration) } catch { return nil }
+        transfer = session
+        self.configuration = configuration
+        nextCount = configuration.nextFrameCount ?? 0
+        previousCount = configuration.previousFrameCount ?? 0
+        self.width = width
+        self.height = height
+        self.isTenBit = isTenBit
+    }
+
+    deinit { processor.endSession() }
+
+    func process(_ frame: VideoFrame) -> [VideoFrame] {
+        guard let buffer = inputPool.make(width: width, height: height, format: format, extra: configuration.sourcePixelBufferAttributes),
+              VTPixelTransferSessionTransferImage(transfer, from: frame.pixelBuffer, to: buffer) == noErr,
+              let item = VTFrameProcessorFrame(buffer: buffer, presentationTimeStamp: CMTime(seconds: frame.pts, preferredTimescale: 90_000))
+        else { return finish() + [frame] }
+        window.append(Item(frame: frame, compressed: item))
+        guard window.count - index > nextCount else { return [] }
+        return [step()]
+    }
+
+    func finish() -> [VideoFrame] {
+        var out: [VideoFrame] = []
+        while index < window.count { out.append(step()) }
+        reset()
+        return out
+    }
+
+    func reset() {
+        window.removeAll()
+        index = 0
+        isFresh = true
+    }
+
+    private func step() -> VideoFrame {
+        let item = window[index]
+        defer {
+            index += 1
+            let surplus = index - previousCount
+            if surplus > 0 {
+                window.removeFirst(surplus)
+                index -= surplus
+            }
+        }
+        let next = window[(index + 1)...].prefix(nextCount).map(\.compressed)
+        let previous = window[..<index].suffix(previousCount).reversed().map(\.compressed)
+        guard let buffer = outputPool.make(width: width, height: height, format: format, extra: configuration.destinationPixelBufferAttributes),
+              let target = VTFrameProcessorFrame(buffer: buffer, presentationTimeStamp: item.compressed.presentationTimeStamp),
+              let parameters = VTTemporalNoiseFilterParameters(
+                  sourceFrame: item.compressed, nextFrames: Array(next), previousFrames: Array(previous),
+                  destinationFrame: target, filterStrength: Self.strength, hasDiscontinuity: isFresh)
+        else { return item.frame }
+        isFresh = false
+        guard processor.run(parameters) else { return item.frame }
+        item.frame.color.attach(to: buffer)
+        var out = item.frame
+        out.pixelBuffer = buffer
+        return out
+    }
+}
+
+/// Apple's low-latency super resolution, for channels at 720p and below.
+final class SuperResolution {
+    private let processor = VTFrameProcessor()
+    private let configuration: VTLowLatencySuperResolutionScalerConfiguration
+    private let transfer: VTPixelTransferSession
+    private let inputPool = PixelBufferPool()
+    private let outputPool = PixelBufferPool()
+    private let inputFormat: OSType
+    let width: Int, height: Int, scale: Float
+
+    /// The factor to use, or nil when the size is unsupported or the window
+    /// would not show the extra detail.
+    static func scale(width: Int, height: Int, targetHeight: Int) -> Float? {
+        guard VTLowLatencySuperResolutionScalerConfiguration.isSupported, targetHeight * 10 > height * 12,
+              let low = VTLowLatencySuperResolutionScalerConfiguration.minimumDimensions,
+              let high = VTLowLatencySuperResolutionScalerConfiguration.maximumDimensions else { return nil }
+        guard width >= low.width, height >= low.height, width <= high.width, height <= high.height else { return nil }
+        return VTLowLatencySuperResolutionScalerConfiguration
+            .supportedScaleFactors(frameWidth: width, frameHeight: height).max()
+    }
+
+    init?(width: Int, height: Int, scale: Float) {
+        let configuration = VTLowLatencySuperResolutionScalerConfiguration(frameWidth: width, frameHeight: height, scaleFactor: scale)
+        var session: VTPixelTransferSession?
+        VTPixelTransferSessionCreate(allocator: nil, pixelTransferSessionOut: &session)
+        guard let session, let format = configuration.supportedPixelFormats.first else { return nil }
+        do { try processor.startSession(configuration: configuration) } catch { return nil }
+        self.configuration = configuration
+        transfer = session
+        inputFormat = format
+        self.width = width
+        self.height = height
+        self.scale = scale
+    }
+
+    deinit { processor.endSession() }
+
+    func process(_ frame: VideoFrame) -> VideoFrame {
+        var source = frame.pixelBuffer
+        if CVPixelBufferGetPixelFormatType(source) != inputFormat {
+            guard let copy = inputPool.make(width: width, height: height, format: inputFormat, extra: configuration.sourcePixelBufferAttributes),
+                  VTPixelTransferSessionTransferImage(transfer, from: source, to: copy) == noErr else { return frame }
+            source = copy
+        }
+        let time = CMTime(seconds: frame.pts, preferredTimescale: 90_000)
+        let outWidth = Int((Float(width) * scale).rounded()), outHeight = Int((Float(height) * scale).rounded())
+        guard let buffer = outputPool.make(width: outWidth, height: outHeight, format: inputFormat, extra: configuration.destinationPixelBufferAttributes),
+              let input = VTFrameProcessorFrame(buffer: source, presentationTimeStamp: time),
+              let output = VTFrameProcessorFrame(buffer: buffer, presentationTimeStamp: time) else { return frame }
+        guard processor.run(VTLowLatencySuperResolutionScalerParameters(sourceFrame: input, destinationFrame: output)) else { return frame }
+        frame.color.attach(to: buffer)
+        var out = frame
+        out.pixelBuffer = buffer
+        return out
+    }
+}
