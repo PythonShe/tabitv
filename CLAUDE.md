@@ -27,6 +27,9 @@ core. For a closed group, not published.
 - `apps/macos/build.sh [Release]`
 - `apps/macos/test.sh`; with `TABITV_SHOTS=<folder>` it also writes a picture
   of every screen.
+- `apps/macos/install.sh`: signs with the Developer ID in the keychain and
+  installs to `/Applications`. Other builds are signed ad hoc and have their
+  own bundle id, `.dev`.
 - `tabiprobe <seconds>` reads the address from stdin, never from an argument.
 - `TABITV_DATA=<folder>` lets the app run on other data.
 

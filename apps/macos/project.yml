@@ -28,7 +28,11 @@ targets:
         product: TabiCatalog
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.zheng-she.tabitv
+        # Builds from here are another app than the installed one: macOS asks
+        # before it lets one signature open the data of the other.
+        # install.sh leaves the suffix away.
+        APP_ID_SUFFIX: .dev
+        PRODUCT_BUNDLE_IDENTIFIER: com.zheng-she.tabitv$(APP_ID_SUFFIX)
         PRODUCT_NAME: tabitv
         PRODUCT_MODULE_NAME: Tabitv
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
