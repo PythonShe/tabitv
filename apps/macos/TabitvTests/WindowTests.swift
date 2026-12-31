@@ -50,10 +50,42 @@ import Testing
         welcome.take("http://127.0.0.1:\(silent.port!.rawValue)/list.m3u")
         await stand.settle(0.5)
         #expect(field.isEnabled)
-        welcome.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
+        // Dropping the right one has to end the check of the wrong one.
         welcome.take(stand.server.root.absoluteString + "/list.m3u")
         #expect(await stand.wait { stand.session.channels.count == 16 })
         await stand.close()
+    }
+
+    @Test func aFileThatTakesLongCanBeGivenUp() async throws {
+        let stand = try await Stand()
+        let welcome = try #require(stand.find(AddSourceView.self))
+        let field = try #require(stand.find(NSTextField.self, in: welcome) { $0.contentType == .URL })
+        let add = try #require(stand.find(NSButton.self, in: welcome) { $0.title == String(localized: "Add") })
+        // Opening a pipe waits for somebody to write, as a sleeping server does.
+        let pipe = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).m3u")
+        try #require(mkfifo(pipe.path, 0o600) == 0)
+        defer { try? FileManager.default.removeItem(at: pipe) }
+        field.stringValue = "http://127.0.0.1/"
+        welcome.take(file: pipe)
+        #expect(!add.isEnabled)
+        await stand.settle(0.3)
+        welcome.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
+        #expect(add.isEnabled)
+        try await Task.detached { try Data("Groceries".utf8).write(to: pipe, options: []) }.value
+        await stand.settle(0.5)
+        #expect(stand.find(NSTextField.self, in: welcome) { $0.stringValue == String(localized: "This is not a playlist.") } == nil)
+        await stand.close()
+    }
+
+    @Test func theLiveBadgeOnlyCatchesUp() {
+        final class Target: NSObject { var count = 0; @objc func press() { count += 1 } }
+        let target = Target(), badge = LiveBadge(frame: .zero)
+        badge.target = target
+        badge.action = #selector(Target.press)
+        badge.isAtEdge = true
+        #expect(!badge.accessibilityPerformPress() && target.count == 0)
+        badge.isAtEdge = false
+        #expect(badge.accessibilityPerformPress() && target.count == 1)
     }
 
     @Test func nothingLeadsNowhereInAnEmptyApp() async throws {
@@ -80,6 +112,55 @@ import Testing
         }
         #expect(fonts("流れ星の旅。直す") == ["HiraginoSans-W3"])
         #expect(!Typeface.isJapanese("BBC One"))
+        // Recycled rows go from one to the other.
+        #expect(Typeface.font(ofSize: 13, for: "流れ星") != Typeface.font(ofSize: 13, for: "BBC One"))
+    }
+
+    /// Starting before the first picture brought the whole app down.
+    @Test func pictureInPicture() async throws {
+        let stand = try await Stand(Stand.playlist)
+        let session = stand.session, window = try #require(stand.window.window)
+        window.makeKeyAndOrderFront(nil)
+        session.play(session.channels[0], at: .now)
+        // At once, while there is nothing to show yet.
+        stand.window.togglePictureInPicture(nil)
+        #expect(await stand.wait(10) { stand.window.pip.isActive })
+        let fed = session.player.feed?.fedFrames ?? 0
+        #expect(await stand.wait { (session.player.feed?.fedFrames ?? 0) > fed + 25 })
+        // The next channel goes to the small picture too.
+        session.play(session.channels[1], at: .now)
+        #expect(await stand.wait { session.state == .playing })
+        #expect(stand.window.pip.isActive)
+        stand.window.togglePictureInPicture(nil)
+        // Closing is animated, which needs a screen that is on.
+        if window.occlusionState.contains(.visible) {
+            #expect(await stand.wait { !stand.window.pip.isActive && session.player.feed == nil })
+        }
+        await stand.close()
+    }
+
+    /// The list steps aside for full screen, and comes back even if the
+    /// system changes its mind, as it does behind a locked screen.
+    @Test func fullScreen() async throws {
+        let stand = try await Stand(Stand.playlist)
+        let session = stand.session, window = try #require(stand.window.window)
+        let split = try #require(window.contentViewController as? NSSplitViewController)
+        let stage = try #require(split.splitViewItems.last?.viewController as? StageViewController)
+        window.makeKeyAndOrderFront(nil)
+        session.play(session.channels[0], at: .now)
+        #expect(await stand.wait { session.state == .playing })
+        #expect(!split.splitViewItems[0].isCollapsed)
+        window.toggleFullScreen(nil)
+        await stand.settle(3)
+        if window.styleMask.contains(.fullScreen) {
+            #expect(split.splitViewItems[0].isCollapsed && stage.isImmersive)
+            #expect(stage.video.frame.width == window.frame.width)
+            window.toggleFullScreen(nil)
+            #expect(await stand.wait { !window.styleMask.contains(.fullScreen) })
+        }
+        #expect(await stand.wait { !split.splitViewItems[0].isCollapsed && !stage.isImmersive })
+        #expect(session.state == .playing)
+        await stand.close()
     }
 
     @Test func watchingAChannel() async throws {
