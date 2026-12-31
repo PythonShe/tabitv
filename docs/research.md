@@ -1,0 +1,52 @@
+# Research
+
+2026-12-31. Players were read as source, not run or profiled.
+
+## Existing players
+
+| Player | UI | Playback |
+|---|---|---|
+| [IPTVnator](https://github.com/4gray/iptvnator) | Electron, Angular | hls.js, mpegts.js, video.js; embedded mpv is experimental |
+| [Lume](https://github.com/bilipp/Lume) | SwiftUI, SwiftData | five engines with fallback |
+| [Buffer](https://github.com/wattsjs/buffer) | SwiftUI | libmpv |
+| [AerioTV](https://github.com/jonzey231/AerioTV) | iPad app on Mac | libmpv, AVPlayer |
+
+Lume and AerioTV are AGPL-3.0. Buffer has no license that we found.
+
+Likely causes of Lume's dropped frames, from its code and notes:
+
+- Views hold live database queries, so one save re-fetched and re-rendered
+  every visited tab.
+- Slow queries on a 284k-row catalog: 1.9 s of SQL at cold launch, 0.7 s per
+  tab switch, 1.2 s to add a favorite. Later releases worked on this.
+- No `NSTableView` or `NSCollectionView`; the Mac channel list is a
+  `LazyVStack`.
+
+## Engine options
+
+- AVPlayer alone: cannot play raw MPEG-TS over HTTP.
+- mpv 0.42: its embedding API offers OpenGL, Direct3D 11 and software
+  rendering, not Metal. The gpu-next renderer added to that API in November
+  2026 does not change that.
+- VLCKit 4: newest tags are alphas.
+- LumeEngine, AetherEngine: rejected, not mainstream.
+
+## Enhancement timings
+
+Median ms per frame, each step alone, synthetic 8-bit frames, Apple M5 Pro,
+macOS 27.3. A 50 fps channel allows 20 ms. Speed only; picture quality is not
+judged yet.
+
+| Source | Noise reduction | Super resolution | 2x interpolation | MetalFX to 2160 lines |
+|---|---|---|---|---|
+| 720x576 | 1.49 | 0.95 (2x) | 1.51 | 0.41 |
+| 960x540 | 1.71 | 1.52 (2x) | 2.86 | 0.54 |
+| 1280x720 | 2.43 | 2.16 (1.5x) | 3.34 | 0.54 |
+| 1920x1080 | 4.46 | unsupported | 9.07 | 0.54 |
+| 3840x2160 | 14.86 | unsupported | unsupported | not run |
+
+- `VTLowLatencySuperResolutionScaler` takes 96x96 to 1280x1280.
+- `VTTemporalNoiseFilter` takes only compressed surfaces (`&8v0` and
+  relatives, not `420v`) and reads one previous and two next frames.
+- Starting an interpolation session took 0.5 to 0.9 s, super resolution up to
+  0.5 s on first use. Start sessions off the main thread.
