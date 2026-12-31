@@ -1,10 +1,15 @@
 import Foundation
+import Metal
+import QuartzCore
+import Synchronization
 
 /// Plays a source without a window, pulling pictures at 120 Hz the way a
 /// display would. For the command line tool and tests.
+///
+/// With a height it also draws them, for a window that tall.
 public enum HeadlessProbe {
     @MainActor
-    public static func run(_ item: Player.Item, seconds: TimeInterval, log: @escaping (String) -> Void) async {
+    public static func run(_ item: Player.Item, seconds: TimeInterval, height: Int? = nil, log: @escaping (String) -> Void) async {
         let begin = ProcessInfo.processInfo.systemUptime
         func stamp() -> String { String(format: "%7.2f", ProcessInfo.processInfo.systemUptime - begin) }
         let player = Player()
@@ -20,13 +25,15 @@ public enum HeadlessProbe {
             case .canResume: log("\(stamp()) network is back")
             }
         }
+        if let height { player.setPictureHeight(height) }
+        let screen = height.flatMap(OffscreenView.init)
         player.play(item)
         var captions = 0, version = 0, ticks = 0
         while ProcessInfo.processInfo.systemUptime - begin < seconds {
             try? await Task.sleep(for: .milliseconds(8))
             guard let source = player.frameSource else { continue }
             let host = CFTimeInterval(DispatchTime.now().uptimeNanoseconds) / 1e9
-            _ = source.nextFrame(hostTime: host, halfRefresh: 0.004)
+            if let frame = source.nextFrame(hostTime: host, halfRefresh: 0.004) { screen?.draw(frame) }
             let current = source.overlays(hostTime: host, pictureSize: CGSize(width: 1920, height: 1080))
             if current.version != version, current.version != 0 { captions += 1 }
             version = current.version
@@ -36,6 +43,37 @@ public enum HeadlessProbe {
                 log("\(stamp()) \(s.engine) t=\(String(format: "%.2f", player.position)) buf=\(String(format: "%.2f", s.buffered)) delay=\(String(format: "%.1f", player.liveDelay)) \(s.width)x\(s.height) hw=\(s.isHardware) i=\(s.isInterlaced) film=\(s.isFilm) \(s.stages) shown=\(s.framesShown) late=\(s.framesLate) stalls=\(s.stalls) rate=\(s.rate) \(Int(s.bitrate / 1000))kbps captions=\(captions)")
             }
         }
+        if let screen { log("drawn in \(screen.summary)") }
         await player.shutDown()
+    }
+}
+
+/// Gives the GPU the same work as a window.
+private final class OffscreenView: @unchecked Sendable {
+    private let renderer: VideoRenderer
+    private let target: any MTLTexture
+    private let times = Mutex<[Double]>([])
+
+    init?(height: Int) {
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgr10a2Unorm, width: height * 16 / 9, height: height, mipmapped: false)
+        d.usage = [.renderTarget, .shaderRead]
+        d.storageMode = .private
+        guard let renderer = VideoRenderer(gpu: .shared), let target = GPU.shared?.device.makeTexture(descriptor: d) else { return nil }
+        self.renderer = renderer
+        self.target = target
+    }
+
+    func draw(_ frame: VideoFrame) {
+        guard let commands = GPU.shared?.queue.makeCommandBuffer() else { return }
+        let start = CACurrentMediaTime()
+        renderer.draw(frame, to: target, enhance: true, commands: commands)
+        commands.addCompletedHandler { [weak self] _ in self?.times.withLock { $0.append(CACurrentMediaTime() - start) } }
+        commands.commit()
+    }
+
+    var summary: String {
+        let sorted = times.withLock { $0.sorted() }
+        guard !sorted.isEmpty else { return "nothing" }
+        return String(format: "%.1f ms, 99 in 100 within %.1f, longest %.1f", sorted[sorted.count / 2] * 1000, sorted[sorted.count * 99 / 100] * 1000, sorted.last! * 1000)
     }
 }

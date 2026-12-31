@@ -165,16 +165,21 @@ private func bob(_ woven: [UInt8], keep: Int, width: Int, height: Int) -> [UInt8
     }
 
     @Test func aBusyMacLeavesOutOneStepAfterTheOther() {
-        func levels(followsMotion: Bool) -> [Int] {
-            var load = LoadMeter(), seen = [0]
+        func order(_ running: [LoadMeter.Step]) -> [LoadMeter.Step] {
+            var load = LoadMeter(), seen: [LoadMeter.Step] = []
             for _ in 0 ..< 1000 {
-                load.note(work: 0.03, media: 0.033, followsMotion: followsMotion && load.level < 2)
-                if load.level != seen.last { seen.append(load.level) }
+                load.note(work: 0.03, media: 0.033, isAhead: false, running: running.filter { !load.dropped.contains($0) })
+                seen += load.dropped.subtracting(seen)
             }
             return seen
         }
-        #expect(levels(followsMotion: true) == [0, 1, 2, 3])
-        #expect(levels(followsMotion: false) == [0, 1, 3])
+        #expect(order([.superResolution, .noise, .motion]) == [.superResolution, .noise, .motion, .all])
+        #expect(order([.noise]) == [.noise, .all])
+        var idle = LoadMeter()
+        for _ in 0 ..< 1000 { idle.note(work: 0.02, media: 0.033, isAhead: false, running: [.noise]) }
+        #expect(idle.dropped.isEmpty)
+        for i in 0 ..< 1000 { idle.note(work: 0.03, media: 0.033, isAhead: i % 20 == 0, running: [.noise]) }
+        #expect(idle.dropped.isEmpty)
     }
 
     @Test func stillPicturesKeepEveryLine() throws {

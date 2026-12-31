@@ -285,6 +285,8 @@ final class SystemEngine: NSObject, PlaybackEngine, AVPlayerItemLegibleOutputPus
             if time < lastTime - 0.5 {
                 frames.flush()
                 processor.reset()
+                // What was still under way.
+                frames.flush()
                 lastItemTime = .invalid
             }
             lastTime = time
@@ -321,11 +323,7 @@ final class SystemEngine: NSObject, PlaybackEngine, AVPlayerItemLegibleOutputPus
         )
         sizeChanged(size)
         lock.withLock { self.width = width; self.height = height; hasPicture = true; pictureMissingSince = nil }
-        processor.process(frame) { picture in
-            let start = ProcessInfo.processInfo.systemUptime
-            frames.append(picture)
-            processor.noteWaiting(ProcessInfo.processInfo.systemUptime - start)
-        }
+        processor.process(frame) { [frames] in frames.append($0) }
         lock.withLock { stages = processor.activeStages }
     }
 

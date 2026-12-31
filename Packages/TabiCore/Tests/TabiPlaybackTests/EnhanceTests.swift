@@ -38,7 +38,7 @@ struct Enhancement: CustomStringConvertible {
             out.flickerCoded += flicker(before, coded.luma(i + 1), truth, next) / Double(range.count)
             out.flickerFiltered += flicker(pictures[i], pictures[i + 1], truth, next) / Double(range.count)
         }
-        let scaler = try #require(SuperResolution(width: small.width, height: small.height, scale: 2))
+        let scaler = try #require(SuperResolution.Plan(width: small.width, height: small.height, targetHeight: 2160).flatMap { SuperResolution($0) })
         for i in range {
             let frame = small.frame(i, pts: Double(i) * time, duration: time, interlaced: false), truth = clean.luma(i).map { min(max($0, 16), 235) }
             // The scaler keeps to the legal range, as the display does.
@@ -189,7 +189,7 @@ struct Enhancement: CustomStringConvertible {
             for x in 0 ..< width / 2 { row[x * 2] = x < width / 4 ? 102 : 240; row[x * 2 + 1] = x < width / 4 ? 240 : 118 }
         }
         CVPixelBufferUnlockBaseAddress(buffer!, [])
-        let scaler = try #require(SuperResolution(width: width, height: height, scale: 2))
+        let scaler = try #require(SuperResolution.Plan(width: width, height: height, targetHeight: 720).flatMap { SuperResolution($0) })
         let out = scaler.process(VideoFrame(pixelBuffer: buffer!, pts: 0, duration: 1, displayAspect: 16 / 9, color: .hd)).pixelBuffer
         #expect(CVPixelBufferGetWidth(out) == width * 2)
         CVPixelBufferLockBaseAddress(out, .readOnly)
@@ -203,13 +203,49 @@ struct Enhancement: CustomStringConvertible {
 
     /// A decoder's own buffers have no spare rows below the picture, and the
     /// scaler used to hand those pictures back untouched.
-    @Test(arguments: [(640, 360, 1280), (720, 480, 1440), (720, 576, 1440), (1280, 720, 1920)])
-    func everySizeBelowFullIsEnlarged(width: Int, height: Int, wide: Int) throws {
-        let scale = try #require(SuperResolution.scale(width: width, height: height, targetHeight: 2160))
-        let scaler = try #require(SuperResolution(width: width, height: height, scale: scale))
+    @Test(arguments: [(480, 270, 1), (640, 360, 1), (720, 480, 1), (720, 576, 1), (1024, 576, 2), (1280, 720, 2), (1440, 1080, 4), (1920, 1080, 6), (1920, 1088, 6)])
+    func everySizeUpToFullIsEnlarged(width: Int, height: Int, tiles: Int) throws {
+        #expect(SuperResolution.Plan(width: width, height: height, targetHeight: height) == nil)
+        let plan = try #require(SuperResolution.Plan(width: width, height: height, targetHeight: 2160))
+        #expect(plan.tiles == tiles)
+        #expect(plan.stepX * (plan.columns - 1) + plan.tileWidth >= width && plan.stepY * (plan.rows - 1) + plan.tileHeight >= height)
+        let scaler = try #require(SuperResolution(plan))
+        // Waves one can compute at any size, so that a seam has nowhere to hide.
+        func wave(_ x: Double, _ y: Double) -> Double { 125 + 50 * sin(x * 0.5 + y * 0.21) + 30 * cos(y * 0.6 - x * 0.13) }
+        let out = scaler.process(VideoFrame(pixelBuffer: pattern(width, height) { wave(Double($0) + 0.5, Double($1) + 0.5) }, pts: 0, duration: 1, displayAspect: 16 / 9, color: .hd))
+        let scale = Double(plan.scale)
+        #expect(out.isEnlarged && out.width == width * plan.scale && out.height == height * plan.scale)
+        let made = luma(out.pixelBuffer)
+        var worst = 0.0, sum = 0.0, count = 0.0
+        for y in stride(from: 0, to: out.height, by: 5) { for x in stride(from: 0, to: out.width, by: 3) {
+            let error = abs(Double(made[y * out.width + x]) - wave((Double(x) + 0.5) / scale, (Double(y) + 0.5) / scale))
+            sum += error
+            count += 1
+            if min(x, y) > 8, x < out.width - 8, y < out.height - 8 { worst = max(worst, error) }
+        } }
+        let mean = sum / count
+        print("ENLARGE \(width)x\(height): mean \(mean), worst \(worst)")
+        #expect(plan.scale == 2 ? mean < 3.3 && worst < 14 : mean < 6.5 && worst < 18)
+    }
+
+    /// Computer screens and some films use all 256 values. The filters may
+    /// change that, but then the picture has to say so.
+    @Test func fullRangeKeepsItsBlack() throws {
         var buffer: CVPixelBuffer?
-        CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, [kCVPixelBufferIOSurfacePropertiesKey: [String: Int]()] as CFDictionary, &buffer)
-        let out = scaler.process(VideoFrame(pixelBuffer: buffer!, pts: 0, duration: 1, displayAspect: 16 / 9, color: .hd))
-        #expect(out.width == wide)
+        CVPixelBufferCreate(nil, 1280, 720, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+                            [kCVPixelBufferIOSurfacePropertiesKey: [String: Int](), kCVPixelBufferMetalCompatibilityKey: true] as CFDictionary, &buffer)
+        CVPixelBufferLockBaseAddress(buffer!, [])
+        for plane in 0 ..< 2 { memset(CVPixelBufferGetBaseAddressOfPlane(buffer!, plane)!, plane == 0 ? 0 : 128, CVPixelBufferGetBytesPerRowOfPlane(buffer!, plane) * 720 / (plane + 1)) }
+        CVPixelBufferUnlockBaseAddress(buffer!, [])
+        let out = Mutex<[VideoFrame]>([])
+        let processor = FrameProcessor()
+        processor.settings.targetHeight = 2160
+        for i in 0 ..< 6 {
+            processor.process(VideoFrame(pixelBuffer: buffer!, pts: Double(i) / 30, duration: 1.0 / 30, displayAspect: 16 / 9, color: ColorInfo(fullRange: true))) { picture in out.withLock { $0.append(picture) } }
+        }
+        processor.finish { picture in out.withLock { $0.append(picture) } }
+        #expect(processor.activeStages.contains("noise"))
+        let last = try #require(out.withLock { $0.last })
+        #expect(last.isEnlarged && Int(luma(last.pixelBuffer)[5000]) == (last.color.fullRange ? 0 : 16))
     }
 }

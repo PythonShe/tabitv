@@ -88,6 +88,9 @@ struct VideoFrame: @unchecked Sendable {
     /// terrestrial video is 1440x1080 shown as 16:9.
     var displayAspect: Double
     var color: ColorInfo
+    /// Went through super resolution, which leaves nothing for another scaler
+    /// to sharpen.
+    var isEnlarged = false
 
     var width: Int { CVPixelBufferGetWidth(pixelBuffer) }
     var height: Int { CVPixelBufferGetHeight(pixelBuffer) }

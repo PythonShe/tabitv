@@ -29,6 +29,7 @@ public final class VideoRenderer: NSObject, CAMetalDisplayLinkDelegate, @uncheck
 
     private let gpu: GPU
     private let convert: any MTLComputePipelineState
+    private let resizeRows: any MTLComputePipelineState
     private let present: any MTLRenderPipelineState
     private let overlay: any MTLRenderPipelineState
     private let lock = NSLock()
@@ -45,6 +46,7 @@ public final class VideoRenderer: NSObject, CAMetalDisplayLinkDelegate, @uncheck
     private var frame: VideoFrame?
     private var picture: (any MTLTexture)?
     private var scaled: (any MTLTexture)?
+    private var widened: (any MTLTexture)?
     private var scaler: (any MTLFXSpatialScaler)?
     private var scalerKey: [Int] = []
     private var layerColor: LayerColor?
@@ -67,7 +69,8 @@ public final class VideoRenderer: NSObject, CAMetalDisplayLinkDelegate, @uncheck
     }
 
     init?(gpu: GPU?) {
-        guard let gpu, let convert = gpu.computePipeline("convert_color") else { return nil }
+        guard let gpu, let convert = gpu.computePipeline("convert_color"),
+              let resizeRows = gpu.computePipeline("resize_rows") else { return nil }
         func pipeline(_ fragment: String, blend: Bool) -> (any MTLRenderPipelineState)? {
             let d = MTLRenderPipelineDescriptor()
             d.vertexFunction = gpu.library.makeFunction(name: "quad_vertex")
@@ -87,6 +90,7 @@ public final class VideoRenderer: NSObject, CAMetalDisplayLinkDelegate, @uncheck
               let overlay = pipeline("overlay_fragment", blend: true) else { return nil }
         self.gpu = gpu
         self.convert = convert
+        self.resizeRows = resizeRows
         self.present = present
         self.overlay = overlay
         super.init()
@@ -244,9 +248,10 @@ public final class VideoRenderer: NSObject, CAMetalDisplayLinkDelegate, @uncheck
 
         var shown = picture
         let grows = target.width > picture.width && target.height > picture.height
-        if enhance, grows, frame.color.transfer == .sdr, let output = upscale(picture, width: target.width, height: target.height, commands) {
+        if enhance, grows, !frame.isEnlarged, frame.color.transfer == .sdr, let output = upscale(picture, width: target.width, height: target.height, commands) {
             shown = output
         }
+        if shown.width != target.width, let output = resize(shown, width: target.width, commands) { shown = output }
 
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = target
@@ -254,12 +259,7 @@ public final class VideoRenderer: NSObject, CAMetalDisplayLinkDelegate, @uncheck
         pass.colorAttachments[0].storeAction = .store
         guard let encoder = commands.makeRenderCommandEncoder(descriptor: pass) else { return }
         var full = SIMD4<Float>(-1, 1, 2, 2)
-        var params = PresentParams(
-            sourceSize: SIMD2(Float(shown.width), Float(shown.height)),
-            targetSize: SIMD2(Float(target.width), Float(target.height)),
-            filterMode: shown.width == target.width && shown.height == target.height ? 0 : 1,
-            ditherAmount: 1.0 / 1023, frameIndex: frameIndex
-        )
+        var params = PresentParams(height: Float(target.height), ditherAmount: 1.0 / 1023, frameIndex: frameIndex)
         encoder.setRenderPipelineState(present)
         encoder.setVertexBytes(&full, length: 16, index: 0)
         encoder.setFragmentTexture(shown, index: 0)
@@ -290,13 +290,25 @@ public final class VideoRenderer: NSObject, CAMetalDisplayLinkDelegate, @uncheck
         commands.makeRenderCommandEncoder(descriptor: pass)?.endEncoding()
     }
 
-    private func pictureTexture(_ frame: VideoFrame) -> (any MTLTexture)? {
-        if let picture, picture.width == frame.width, picture.height == frame.height { return picture }
-        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: frame.width, height: frame.height, mipmapped: false)
+    private func pictureTexture(_ frame: VideoFrame) -> (any MTLTexture)? { texture(&picture, width: frame.width, height: frame.height) }
+
+    /// `kept`, unless the size changed.
+    private func texture(_ kept: inout (any MTLTexture)?, width: Int, height: Int) -> (any MTLTexture)? {
+        if let kept, kept.width == width, kept.height == height { return kept }
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: width, height: height, mipmapped: false)
         d.storageMode = .private
         d.usage = [.shaderRead, .shaderWrite, .renderTarget]
-        picture = gpu.device.makeTexture(descriptor: d)
-        return picture
+        kept = gpu.device.makeTexture(descriptor: d)
+        return kept
+    }
+
+    private func resize(_ input: any MTLTexture, width: Int, _ commands: any MTLCommandBuffer) -> (any MTLTexture)? {
+        guard let output = texture(&widened, width: width, height: input.height), let encoder = commands.makeComputeCommandEncoder() else { return nil }
+        encoder.setComputePipelineState(resizeRows)
+        encoder.setTextures([input, output], range: 0 ..< 2)
+        encoder.dispatchThreads(MTLSize(width: width, height: input.height, depth: 1), threadsPerThreadgroup: MTLSize(width: 32, height: 8, depth: 1))
+        encoder.endEncoding()
+        return output
     }
 
     private func upscale(_ input: any MTLTexture, width: Int, height: Int, _ commands: any MTLCommandBuffer) -> (any MTLTexture)? {
@@ -417,12 +429,9 @@ public final class VideoRenderer: NSObject, CAMetalDisplayLinkDelegate, @uncheck
     }
 
     private struct PresentParams {
-        var sourceSize: SIMD2<Float>
-        var targetSize: SIMD2<Float>
-        var filterMode: UInt32
+        var height: Float
         var ditherAmount: Float
         var frameIndex: UInt32
-        var padding: UInt32 = 0
     }
 
     static func colorParams(_ color: ColorInfo, tenBit: Bool, width: Int) -> ColorParams {

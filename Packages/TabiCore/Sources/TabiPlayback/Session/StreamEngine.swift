@@ -378,11 +378,7 @@ final class StreamEngine: PlaybackEngine, @unchecked Sendable {
                 if !visible { return waitHidden(frame, epoch) }
                 let running = lock.withLock { isRunning }
                 if running, frame.pts < output.time - 0.3 { return }
-                processor.process(frame) { picture in
-                    let start = ProcessInfo.processInfo.systemUptime
-                    frames.append(picture, epoch: epoch)
-                    processor.noteWaiting(ProcessInfo.processInfo.systemUptime - start)
-                }
+                processor.process(frame) { [frames, epoch] in frames.append($0, epoch: epoch) }
                 lock.withLock {
                     _stats.isFilm = processor.isFilm
                     _stats.stages = processor.activeStages
@@ -399,7 +395,7 @@ final class StreamEngine: PlaybackEngine, @unchecked Sendable {
                 skipBefore = from - 0.001
             case .end:
                 try? decoder.decode(nil, output: handle)
-                processor.finish { frames.append($0, epoch: epoch) }
+                processor.finish { [frames, epoch] in frames.append($0, epoch: epoch) }
                 lock.withLock { videoFinished = true }
             }
         } }

@@ -44,7 +44,8 @@ macOS 27.3. A 50 fps channel allows 20 ms.
 | 1920x1080 | 4.46 | unsupported | 9.07 | 0.54 |
 | 3840x2160 | 14.86 | unsupported | unsupported | not run |
 
-- `VTLowLatencySuperResolutionScaler` takes 96x96 to 1280x1280.
+- `VTLowLatencySuperResolutionScaler` takes 96x96 to 1280x1280, but doubles
+  only up to 960 a side. Above that it needs tiles, see below.
 - `VTTemporalNoiseFilter` takes only compressed surfaces (`&8v0` and
   relatives, not `420v`) and reads one previous and two next frames.
 - Starting an interpolation session took 0.5 to 0.9 s, super resolution up to
@@ -69,6 +70,35 @@ visibly paler) and overshoots at edges. Taking the colour from the source and
 holding the luma within a tenth of the local range gives 32.62 -> 32.92 dB on
 the outdoor clip above and 30.30 -> 30.77 dB on a third one, for 0.03 less
 detail at most.
+
+A quarter of plain cubic interpolation mixed in, and half the room at edges,
+gives 32.05 -> 33.50 dB and 29.82 -> 31.63 dB on the outdoor and third clip,
+detail 0.68 and 0.73. It also takes most of the rings and dots away that the
+scaler puts around captions.
+
+### In tiles
+
+Enlarged to 3840x2160 from a still picture through the whole renderer. PSNR of
+the green, which is most of the brightness.
+
+| Picture | From | MetalFX | Super resolution |
+|---|---|---|---|
+| Line art | 1280x720 | 30.55 dB | 32.74 dB |
+| Line art | 1440x1080 | 32.43 dB | 35.39 dB |
+| Line art | 1920x1080 | 37.58 dB | 39.03 dB |
+| Captions on a gradient | 1440x1080 | 33.15 dB | 32.91 dB |
+
+- Median per picture: 3.3 ms at 1280x720 (2 tiles), 4.7 ms at 1440x1080 (4)
+  and 6.3 ms at 1920x1080 (6). Two sessions do half as much again as one, more
+  add nothing.
+- The error at seams of 32 shared pixels is that of the rest of the picture.
+- MetalFX after it costs a decibel on line art.
+- Resizing by rows, then by columns, takes 1.7 ms to 3840x2160 instead of 5.
+- 1080i and 1080p at 60 pictures a second, all steps on and drawn at
+  3840x2160: no late picture in 20 seconds.
+
+`TABI_STILL` in `QualityLab` repeats the table, `TABI_HEIGHT=2160 tabiprobe`
+the last line.
 
 Super resolution is what one sees. The noise filter is subtle: it helps poor
 channels a little and costs clean ones less than anyone notices.

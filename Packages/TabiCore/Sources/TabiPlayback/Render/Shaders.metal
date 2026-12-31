@@ -296,25 +296,60 @@ kernel void follow_motion(texture2d<float, access::sample> previous [[texture(0)
     output.write(float4(saturate(mix(plain, found, amount)), 0, 0, 1), g);
 }
 
-// MARK: After the scaler
+// MARK: Around the scaler
 
-/// The scaler invents edges a little brighter or darker than anything near
-/// them, which flickers. What it makes stays close to what was there.
-kernel void keep_range(texture2d<float, access::read> scaled [[texture(0)]],
-                       texture2d<float, access::read> source [[texture(1)]],
-                       texture2d<float, access::write> output [[texture(2)]],
+struct Tiles {
+    int2 count, step, size;  // in pixels of the texture at hand
+    float2 overlap;          // of enlarged pixels
+};
+
+kernel void cut_tile(texture2d<float, access::read> source [[texture(0)]],
+                     texture2d<float, access::write> tile [[texture(1)]],
+                     constant int2 &origin [[buffer(0)]],
+                     uint2 g [[thread_position_in_grid]]) {
+    int2 limit = int2(source.get_width(), source.get_height()) - 1;
+    tile.write(source.read(uint2(min(int2(g) + origin, limit))), g);
+}
+
+/// Joins the enlarged tiles. Each fades into the next one over the middle of
+/// what they share; its outermost pixels, made without knowing what follows,
+/// are not used.
+///
+/// The scaler also draws rings around captions and dots along their edges, and
+/// goes beyond the brightness of anything near, which flickers. A part of
+/// plain interpolation and a limit bring it closer to the original.
+kernel void join_tiles(array<texture2d<float, access::read>, 6> tiles [[texture(0)]],
+                       texture2d<float, access::read> source [[texture(6)]],
+                       texture2d<float, access::write> output [[texture(7)]],
+                       constant Tiles &t [[buffer(0)]],
                        uint2 g [[thread_position_in_grid]]) {
+    float sum = 0, total = 0;
+    for (int j = 0; j < t.count.y; j++)
+        for (int i = 0; i < t.count.x; i++) {
+            int2 at = int2(g) - int2(i, j) * t.step;
+            if (any(at < 0) || any(at >= t.size)) continue;
+            float2 low = (float2(at) + 0.5 - t.overlap * 0.25) / (t.overlap * 0.5);
+            float2 high = (float2(t.size - at) - 0.5 - t.overlap * 0.25) / (t.overlap * 0.5);
+            float2 share = saturate(select(low, 1, int2(i, j) == 0)) * saturate(select(high, 1, int2(i, j) == t.count - 1));
+            float w = share.x * share.y;
+            if (w <= 0) continue;
+            sum += w * tiles[j * t.count.x + i].read(uint2(at)).r;
+            total += w;
+        }
     float2 size = float2(source.get_width(), source.get_height());
-    int2 at = int2(floor((float2(g) + 0.5) / float2(output.get_width(), output.get_height()) * size - 0.5)), limit = int2(size) - 1;
-    float low = 1, high = 0;
-    for (int j = -1; j <= 2; j++)
-        for (int i = -1; i <= 2; i++) {
-            float v = source.read(uint2(clamp(at + int2(i, j), int2(0), limit))).r;
+    float2 place = (float2(g) + 0.5) / float2(output.get_width(), output.get_height()) * size - 0.5;
+    int2 at = int2(floor(place)), limit = int2(size) - 1;
+    float4 wx = cubic(fract(place.x)), wy = cubic(fract(place.y));
+    float low = 1, high = 0, plain = 0;
+    for (int j = 0; j < 4; j++)
+        for (int i = 0; i < 4; i++) {
+            float v = source.read(uint2(clamp(at + int2(i, j) - 1, int2(0), limit))).r;
+            plain += wx[i] * wy[j] * v;
             low = min(low, v);
             high = max(high, v);
         }
-    float room = 0.1 * (high - low);
-    output.write(float4(clamp(scaled.read(g).r, low - room, high + room), 0, 0, 1), g);
+    float room = 0.05 * (high - low);
+    output.write(float4(clamp(mix(sum / total, plain, 0.25), low - room, high + room), 0, 0, 1), g);
 }
 
 /// The scaler washes strong colours out, so they come from the source.
@@ -423,45 +458,52 @@ static inline float lanczos(float x, float support) {
     return support * sin(px) * sin(px / support) / (px * px);
 }
 
+/// One direction of the final resize. Two passes of 6 pixels cost a third of
+/// one pass of 36.
+template <typename F>
+static inline float3 resampled(float position, float scale, F pixel) {
+    scale = min(scale, 1.0);
+    float base = floor(position);
+    int radius = int(clamp(ceil(3.0 / scale), 3.0, 16.0));
+    float3 sum = 0, low = 1e9, high = -1e9;
+    float total = 0;
+    for (int i = 1 - radius; i <= radius; i++) {
+        float w = lanczos((base + i - position) * scale, 3);
+        if (w == 0) continue;
+        float3 s = pixel(int(base) + i);
+        sum += s * w;
+        total += w;
+        if (i == 0 || i == 1) { low = min(low, s); high = max(high, s); }
+    }
+    float3 out = sum / total;
+    // Ringing around captions is worse than a slightly softer edge.
+    return scale >= 1 ? mix(out, clamp(out, low, high), 0.7) : out;
+}
+
+kernel void resize_rows(texture2d<float, access::read> source [[texture(0)]],
+                        texture2d<float, access::write> output [[texture(1)]],
+                        uint2 g [[thread_position_in_grid]]) {
+    float scale = float(output.get_width()) / source.get_width();
+    int last = int(source.get_width()) - 1;
+    float3 rgb = resampled((float(g.x) + 0.5) / scale - 0.5, scale, [&](int x) { return source.read(uint2(clamp(x, 0, last), g.y)).rgb; });
+    output.write(float4(rgb, 1), g);
+}
+
 struct PresentParams {
-    float2 sourceSize;
-    float2 targetSize;
-    uint filterMode;  // 0 the picture already has the target size, 1 resample
+    float height;  // of the target
     float ditherAmount;
     uint frameIndex;
 };
 
+/// The picture already has the width of the target.
 fragment float4 present_fragment(VertexOut in [[stage_in]],
-                                 texture2d<float> picture [[texture(0)]],
+                                 texture2d<float, access::read> picture [[texture(0)]],
                                  constant PresentParams &p [[buffer(0)]]) {
-    float3 rgb;
-    if (p.filterMode == 0) {
-        rgb = picture.sample(smooth_sampler, in.uv).rgb;
-    } else {
-        float2 scale = min(p.targetSize / p.sourceSize, 1.0);
-        float2 position = in.uv * p.sourceSize - 0.5;
-        float2 base = floor(position);
-        int2 radius = int2(clamp(ceil(3.0 / scale), 3.0, 8.0));
-        float3 sum = 0;
-        float total = 0;
-        float3 low = 1e9, high = -1e9;
-        for (int j = 1 - radius.y; j <= radius.y; j++) {
-            float wy = lanczos((base.y + j - position.y) * scale.y, 3);
-            if (wy == 0) continue;
-            for (int i = 1 - radius.x; i <= radius.x; i++) {
-                float w = wy * lanczos((base.x + i - position.x) * scale.x, 3);
-                if (w == 0) continue;
-                int2 at = clamp(int2(base) + int2(i, j), int2(0), int2(p.sourceSize) - 1);
-                float3 s = picture.read(uint2(at)).rgb;
-                sum += s * w;
-                total += w;
-                if (i >= 0 && i <= 1 && j >= 0 && j <= 1) { low = min(low, s); high = max(high, s); }
-            }
-        }
-        rgb = sum / total;
-        // Ringing around captions is worse than a slightly softer edge.
-        if (all(scale >= 1.0)) rgb = mix(rgb, clamp(rgb, low, high), 0.7);
-    }
+    uint x = uint(in.position.x);
+    int last = int(picture.get_height()) - 1;
+    float scale = p.height / picture.get_height();
+    float3 rgb = scale == 1 ? picture.read(uint2(in.position.xy)).rgb
+        : resampled(in.position.y / scale - 0.5, scale, [&](int y) { return picture.read(uint2(x, clamp(y, 0, last))).rgb; });
     // A pinch of noise hides the rounding to the ten bits of the layer.
     float2 seed = in.position.xy + float(p.frameIndex % 64) * 5.588238;
     float n = fract(52.9829189 * fract(dot(seed, float2(0.06711056, 0.00583715))));

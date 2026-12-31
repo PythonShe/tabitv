@@ -136,105 +136,193 @@ final class NoiseFilter {
         let answer = processor.run(parameters)
         isStuck = answer == nil
         guard answer == true else { return item.frame }
-        item.frame.color.attach(to: buffer)
         var out = item.frame
+        // The copy into the filter's own format changed the range.
+        out.color.fullRange = false
+        out.color.attach(to: buffer)
         out.pixelBuffer = buffer
         return out
     }
 }
 
-/// Apple's low-latency super resolution, for channels at 720p and below.
-final class SuperResolution {
-    private let processor = VTFrameProcessor()
+/// Apple's low-latency super resolution. It doubles pictures of up to 960
+/// pixels a side, so larger ones go through it in overlapping tiles.
+///
+/// For one thread at a time.
+final class SuperResolution: @unchecked Sendable {
+    /// How a picture is cut.
+    struct Plan: Equatable {
+        var width: Int, height: Int, scale: Int
+        var columns = 1, rows = 1
+        var tileWidth: Int, tileHeight: Int
+        var stepX = 0, stepY = 0
+        var tiles: Int { columns * rows }
+
+        private typealias Scaler = VTLowLatencySuperResolutionScalerConfiguration
+        private static let overlap = 32
+
+        /// Nil when the size is unsupported or the window would not show the
+        /// extra detail.
+        init?(width: Int, height: Int, targetHeight: Int) {
+            guard Scaler.isSupported, targetHeight * 10 > height * 12 else { return nil }
+            self.width = width
+            self.height = height
+            (tileWidth, tileHeight) = (width, height)
+            scale = 0
+            func best(_ width: Int, _ height: Int) -> Int? {
+                guard let low = Scaler.minimumDimensions, let high = Scaler.maximumDimensions,
+                      width >= low.width, height >= low.height, width <= high.width, height <= high.height else { return nil }
+                return Scaler.supportedScaleFactors(frameWidth: width, frameHeight: height).filter { $0 == $0.rounded() && $0 >= 2 }.max().map { Int($0) }
+            }
+            if let whole = best(width, height) {
+                scale = whole
+                return
+            }
+            // More tiles, or smaller ones, take longer than a frame lasts.
+            func cut(_ length: Int) -> (count: Int, size: Int, step: Int) {
+                let count = length <= 960 ? 1 : (length - Self.overlap + 927) / 928
+                let size = ((length + Self.overlap * (count - 1) + count - 1) / count + 3) / 4 * 4
+                // Whole blocks of the coder and of its colour.
+                return (count, size, count == 1 ? 0 : (length - size) / (count - 1) / 2 * 2)
+            }
+            let across = cut(width), down = cut(height)
+            guard across.count * down.count <= 6, let found = best(across.size, down.size) else { return nil }
+            scale = found
+            (columns, tileWidth, stepX) = across
+            (rows, tileHeight, stepY) = down
+        }
+    }
+
+    private struct Tiles {
+        var count: SIMD2<Int32>, step: SIMD2<Int32>, size: SIMD2<Int32>
+        var overlap: SIMD2<Float>
+    }
+
+    private let processors: [VTFrameProcessor]
     private let configuration: VTLowLatencySuperResolutionScalerConfiguration
-    private let transfer: VTPixelTransferSession
     private let inputPool = PixelBufferPool()
     private let outputPool = PixelBufferPool()
     private let finishedPool = PixelBufferPool()
     private let gpu: GPU
-    private let keepRange: any MTLComputePipelineState
+    private let cut: any MTLComputePipelineState
+    private let join: any MTLComputePipelineState
     private let keepColour: any MTLComputePipelineState
-    private let inputFormat: OSType
+    private let format: OSType
     private var steady = SteadyTime()
     private(set) var isStuck = false
-    let width: Int, height: Int, scale: Float
+    let plan: Plan
 
-    /// The factor to use, or nil when the size is unsupported or the window
-    /// would not show the extra detail.
-    static func scale(width: Int, height: Int, targetHeight: Int) -> Float? {
-        guard VTLowLatencySuperResolutionScalerConfiguration.isSupported, targetHeight * 10 > height * 12,
-              let low = VTLowLatencySuperResolutionScalerConfiguration.minimumDimensions,
-              let high = VTLowLatencySuperResolutionScalerConfiguration.maximumDimensions else { return nil }
-        guard width >= low.width, height >= low.height, width <= high.width, height <= high.height else { return nil }
-        return VTLowLatencySuperResolutionScalerConfiguration
-            .supportedScaleFactors(frameWidth: width, frameHeight: height).max()
-    }
-
-    init?(width: Int, height: Int, scale: Float, gpu: GPU? = .shared) {
-        guard let gpu, let keepRange = gpu.computePipeline("keep_range"), let keepColour = gpu.computePipeline("keep_colour") else { return nil }
-        let configuration = VTLowLatencySuperResolutionScalerConfiguration(frameWidth: width, frameHeight: height, scaleFactor: scale)
-        var session: VTPixelTransferSession?
-        VTPixelTransferSessionCreate(allocator: nil, pixelTransferSessionOut: &session)
-        guard let session, let format = configuration.supportedPixelFormats.first else { return nil }
-        do { try processor.startSession(configuration: configuration) } catch { return nil }
-        self.configuration = configuration
-        transfer = session
-        inputFormat = format
+    /// Starting a session can take a while. Never on the main thread.
+    init?(_ plan: Plan, gpu: GPU? = .shared) {
+        guard let gpu, let cut = gpu.computePipeline("cut_tile"), let join = gpu.computePipeline("join_tiles"),
+              let keepColour = gpu.computePipeline("keep_colour") else { return nil }
+        func make() -> VTLowLatencySuperResolutionScalerConfiguration {
+            .init(frameWidth: plan.tileWidth, frameHeight: plan.tileHeight, scaleFactor: Float(plan.scale))
+        }
+        configuration = make()
+        guard let format = configuration.supportedPixelFormats.first(where: { $0 == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange }) else { return nil }
+        // Two sessions do half as much again as one; more add nothing.
+        processors = (0 ..< min(2, plan.tiles)).compactMap { _ in
+            let processor = VTFrameProcessor()
+            return (try? processor.startSession(configuration: make())).map { processor }
+        }
+        guard processors.count == min(2, plan.tiles) else {
+            processors.forEach { $0.endSession() }
+            return nil
+        }
+        self.format = format
         self.gpu = gpu
-        self.keepRange = keepRange
+        self.cut = cut
+        self.join = join
         self.keepColour = keepColour
-        self.width = width
-        self.height = height
-        self.scale = scale
+        self.plan = plan
     }
 
-    deinit { processor.endSession() }
-
-    /// The scaler reads rows below the picture and refuses a buffer without.
-    private func hasRoom(_ buffer: CVPixelBuffer) -> Bool {
-        var right = 0, bottom = 0
-        CVPixelBufferGetExtendedPixels(buffer, nil, &right, nil, &bottom)
-        let wanted = configuration.sourcePixelBufferAttributes
-        func rows(_ key: CFString) -> Int { (wanted[key as String] as? NSNumber)?.intValue ?? 0 }
-        return right >= rows(kCVPixelBufferExtendedPixelsRightKey) && bottom >= rows(kCVPixelBufferExtendedPixelsBottomKey)
-    }
+    deinit { processors.forEach { $0.endSession() } }
 
     func process(_ frame: VideoFrame) -> VideoFrame {
-        var source = frame.pixelBuffer
-        if CVPixelBufferGetPixelFormatType(source) != inputFormat || !hasRoom(source) {
-            guard let copy = inputPool.make(width: width, height: height, format: inputFormat, extra: configuration.sourcePixelBufferAttributes),
-                  VTPixelTransferSessionTransferImage(transfer, from: source, to: copy) == noErr else { return frame }
-            source = copy
-        }
-        guard !isStuck else { return frame }
-        let time = steady.next()
-        let outWidth = Int((Float(width) * scale).rounded()), outHeight = Int((Float(height) * scale).rounded())
-        guard let buffer = outputPool.make(width: outWidth, height: outHeight, format: inputFormat, extra: configuration.destinationPixelBufferAttributes),
-              let input = VTFrameProcessorFrame(buffer: source, presentationTimeStamp: time),
-              let output = VTFrameProcessorFrame(buffer: buffer, presentationTimeStamp: time) else { return frame }
-        let answer = processor.run(VTLowLatencySuperResolutionScalerParameters(sourceFrame: input, destinationFrame: output))
-        isStuck = answer == nil
-        guard answer == true, let finished = finish(buffer, source: source) else { return frame }
+        guard !isStuck, !frame.isTenBit, let source = gpu.planes(of: frame.pixelBuffer), let inputs = cut(source), let made = enlarge(inputs),
+              let finished = join(made, source) else { return frame }
         frame.color.attach(to: finished)
         var out = frame
         out.pixelBuffer = finished
+        out.isEnlarged = true
         return out
     }
 
-    private func finish(_ scaled: CVPixelBuffer, source: CVPixelBuffer) -> CVPixelBuffer? {
-        guard let buffer = finishedPool.make(width: CVPixelBufferGetWidth(scaled), height: CVPixelBufferGetHeight(scaled), format: inputFormat),
-              let from = gpu.planes(of: scaled), let original = gpu.planes(of: source),
-              let target = gpu.planes(of: buffer, usage: [.shaderRead, .shaderWrite]),
-              let commands = gpu.queue.makeCommandBuffer(), let encoder = commands.makeComputeCommandEncoder() else { return nil }
-        for (pipeline, textures) in [(keepRange, [from.luma, original.luma, target.luma]), (keepColour, [original.chroma, target.chroma])] {
-            encoder.setComputePipelineState(pipeline)
-            encoder.setTextures(textures, range: 0 ..< textures.count)
-            encoder.dispatchThreads(MTLSize(width: textures.last!.width, height: textures.last!.height, depth: 1),
-                                    threadsPerThreadgroup: MTLSize(width: 32, height: 8, depth: 1))
+    /// Always a copy: the scaler reads rows below the picture, which a
+    /// decoder's buffers do not have.
+    private func cut(_ source: PlaneTextures) -> [CVPixelBuffer]? {
+        let buffers = (0 ..< plan.tiles).compactMap { _ in
+            inputPool.make(width: plan.tileWidth, height: plan.tileHeight, format: format, extra: configuration.sourcePixelBufferAttributes)
+        }
+        let targets = buffers.compactMap { gpu.planes(of: $0, usage: .shaderWrite) }
+        guard targets.count == plan.tiles, let commands = gpu.queue.makeCommandBuffer(), let encoder = commands.makeComputeCommandEncoder() else { return nil }
+        encoder.setComputePipelineState(cut)
+        for (i, target) in targets.enumerated() {
+            for (from, to, unit) in [(source.luma, target.luma, 1), (source.chroma, target.chroma, 2)] {
+                var origin = SIMD2<Int32>(Int32(i % plan.columns * plan.stepX / unit), Int32(i / plan.columns * plan.stepY / unit))
+                encoder.setTextures([from, to], range: 0 ..< 2)
+                encoder.setBytes(&origin, length: MemoryLayout<SIMD2<Int32>>.size, index: 0)
+                encoder.dispatchThreads(MTLSize(width: to.width, height: to.height, depth: 1), threadsPerThreadgroup: MTLSize(width: 32, height: 8, depth: 1))
+            }
         }
         encoder.endEncoding()
+        guard finish(commands, keeping: targets + [source]) else { return nil }
+        buffers.forEach { CVPixelBufferFillExtendedPixels($0) }
+        return buffers
+    }
+
+    private func enlarge(_ inputs: [CVPixelBuffer]) -> [CVPixelBuffer]? {
+        final class Outcome: @unchecked Sendable {
+            let lock = NSLock()
+            var failed = false
+        }
+        let outcome = Outcome(), group = DispatchGroup()
+        var outputs: [CVPixelBuffer] = []
+        for (i, input) in inputs.enumerated() {
+            let time = steady.next()
+            guard let buffer = outputPool.make(width: plan.tileWidth * plan.scale, height: plan.tileHeight * plan.scale, format: format,
+                                               extra: configuration.destinationPixelBufferAttributes),
+                  let from = VTFrameProcessorFrame(buffer: input, presentationTimeStamp: time),
+                  let to = VTFrameProcessorFrame(buffer: buffer, presentationTimeStamp: time) else { return nil }
+            outputs.append(buffer)
+            group.enter()
+            processors[i % processors.count].process(parameters: VTLowLatencySuperResolutionScalerParameters(sourceFrame: from, destinationFrame: to)) { _, error in
+                if error != nil { outcome.lock.withLock { outcome.failed = true } }
+                group.leave()
+            }
+        }
+        guard group.wait(timeout: .now() + 2) == .success else {
+            isStuck = true
+            return nil
+        }
+        return outcome.lock.withLock { outcome.failed } ? nil : outputs
+    }
+
+    private func join(_ made: [CVPixelBuffer], _ source: PlaneTextures) -> CVPixelBuffer? {
+        let tiles = made.compactMap { gpu.planes(of: $0) }
+        guard tiles.count == plan.tiles,
+              let buffer = finishedPool.make(width: plan.width * plan.scale, height: plan.height * plan.scale, format: format),
+              let target = gpu.planes(of: buffer, usage: [.shaderRead, .shaderWrite]),
+              let commands = gpu.queue.makeCommandBuffer(), let encoder = commands.makeComputeCommandEncoder() else { return nil }
+        let step = SIMD2(Int32(plan.stepX * plan.scale), Int32(plan.stepY * plan.scale)), size = SIMD2(Int32(plan.tileWidth * plan.scale), Int32(plan.tileHeight * plan.scale))
+        var params = Tiles(count: SIMD2(Int32(plan.columns), Int32(plan.rows)), step: step, size: size, overlap: SIMD2<Float>(size &- step))
+        encoder.setComputePipelineState(join)
+        // Every slot needs something in it.
+        encoder.setTextures((0 ..< 6).map { tiles[min($0, tiles.count - 1)].luma } + [source.luma, target.luma], range: 0 ..< 8)
+        encoder.setBytes(&params, length: MemoryLayout<Tiles>.stride, index: 0)
+        encoder.dispatchThreads(MTLSize(width: target.luma.width, height: target.luma.height, depth: 1), threadsPerThreadgroup: MTLSize(width: 32, height: 8, depth: 1))
+        encoder.setComputePipelineState(keepColour)
+        encoder.setTextures([source.chroma, target.chroma], range: 0 ..< 2)
+        encoder.dispatchThreads(MTLSize(width: target.chroma.width, height: target.chroma.height, depth: 1), threadsPerThreadgroup: MTLSize(width: 32, height: 8, depth: 1))
+        encoder.endEncoding()
+        return finish(commands, keeping: tiles + [source, target]) ? buffer : nil
+    }
+
+    private func finish(_ commands: any MTLCommandBuffer, keeping planes: [PlaneTextures]) -> Bool {
         commands.commit()
-        withExtendedLifetime((from, original, target)) { commands.waitUntilCompleted() }
-        return commands.status == .completed ? buffer : nil
+        withExtendedLifetime(planes) { commands.waitUntilCompleted() }
+        return commands.status == .completed
     }
 }

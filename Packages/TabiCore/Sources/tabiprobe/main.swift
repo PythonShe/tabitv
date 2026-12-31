@@ -4,6 +4,7 @@ import TabiPlayback
 // Plays a stream without a window and prints what the engine does. Addresses
 // carry logins and arguments are visible to every process, so an address is
 // read from standard input: its first line, then one `Header=value` per line.
+// TABI_HEIGHT=2160 also draws the pictures as a window that tall would.
 let args = CommandLine.arguments
 guard args.count >= 2, let seconds = Double(args[1]) else {
     print("usage: tabiprobe <seconds> [media-file] < address.txt")
@@ -24,4 +25,5 @@ if args.count > 2 {
     }
     request = StreamRequest(url: url, headers: headers)
 }
-await HeadlessProbe.run(Player.Item(request), seconds: seconds) { print($0) }
+let height = ProcessInfo.processInfo.environment["TABI_HEIGHT"].flatMap { Int($0) }
+await HeadlessProbe.run(Player.Item(request), seconds: seconds, height: height) { print($0) }

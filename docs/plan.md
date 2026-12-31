@@ -39,7 +39,9 @@ HLS            -> AVPlayer (frame output) --------------/
   the stream states.
 - VideoToolbox gets a time of our own counting. It never answers when two
   pictures carry the same one, so no wait on it is without a limit either.
-- Super resolution only supplies the luma. Colour comes from the source.
+- Super resolution doubles a picture in overlapping tiles, on a thread of its
+  own. It only supplies the luma, with a quarter of plain interpolation;
+  colour comes from the source. Nothing sharpens the picture after it.
 - One Metal renderer for both paths: deinterlace, enhance, upscale, HDR.
 - AVPlayer handles HLS. When it cannot play a stream, FFmpeg
   takes over.
@@ -66,8 +68,7 @@ Enhancement by source height:
 
 | Source | Noise reduction | Upscale |
 |---|---|---|
-| up to 720p | on | VideoToolbox super resolution, then MetalFX |
-| 1080p | on | MetalFX |
+| up to 1080p | on | VideoToolbox super resolution; MetalFX for 10-bit |
 | 4K | off | none |
 
 With enhancement on, SDR pictures also lose the steps in soft gradients. A
@@ -75,7 +76,9 @@ channel that goes beyond white has its brightest tenth fitted in, enhancement
 or not.
 
 No frame interpolation. When the Mac cannot keep up with the frame rate, the
-steps drop out one after the other: noise, following motion, the rest.
+steps drop out one after the other: super resolution of full HD, noise,
+following motion, super resolution of smaller pictures, the rest. A queue that
+fills up now and then proves that it keeps up.
 
 For Japanese television: ARIB captions, dual mono audio with a choice of
 language, film cadence detection for 1080i, broadcast marks in titles, search
