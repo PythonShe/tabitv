@@ -60,7 +60,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         }
 
         observers.append(sidebarItem.observe(\.isCollapsed) { [weak self] _, _ in MainActor.assumeIsolated { self?.updateImmersive() } })
-        pip.onChange = { [weak self] in self?.updateVisibility() }
+        pip.onChange = { [weak self] in
+            guard let self else { return }
+            stage.video.controls.isInPictureInPicture = pip.isActive
+            updateVisibility()
+        }
         stage.video.onControls = { [weak self] in self?.setTitleBar(visible: $0) }
         list.onOpenSeries = { [weak self] series in
             guard let self else { return }
@@ -89,6 +93,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         case .place:
             places?.setSelected(true, at: session.place.rawValue)
             if isFullScreen, session.place == .watch { sidebarItem.isCollapsed = true }
+            updateTitle()
             updateImmersive()
             updateGuideItems()
             switch session.place {
@@ -98,9 +103,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
                 window?.makeFirstResponder(stage.guide.keyView)
             case .library: window?.makeFirstResponder(stage.library.keyView)
             }
-        case .channels: groupButton.title = session.selectionName
+        case .channels:
+            groupButton.title = session.selectionName
+            groupButton.setAccessibilityValue(session.selectionName)
         case .activity: session.activity.isEmpty ? refreshSpinner.stopAnimation(nil) : refreshSpinner.startAnimation(nil)
         case .aspect: updateImmersive()
+        case .sources: updatePlaces()
         default: break
         }
     }
@@ -112,7 +120,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         case .recording(let c, let p): window.title = c.name; window.subtitle = p.title
         case .movie(let m): window.title = m.name; window.subtitle = ""
         case .episode(let e, let s): window.title = s.name; window.subtitle = e.title
-        case nil: window.title = "tabitv"; window.subtitle = ""
+        case nil: window.title = session.place.title; window.subtitle = ""
         }
     }
 
@@ -159,11 +167,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     func windowWillClose(_: Notification) { onClose?() }
     var onClose: (() -> Void)?
 
-    func windowDidEnterFullScreen(_: Notification) { updateImmersive() }
+    func windowDidEnterFullScreen(_: Notification) { updateImmersive(); stage.video.controls.update() }
 
     func windowDidExitFullScreen(_: Notification) {
         if sidebarWasOpen { sidebarItem.isCollapsed = false }
         updateImmersive()
+        stage.video.controls.update()
     }
 
     // MARK: Visibility and sleep
@@ -202,13 +211,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     func toolbar(_: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier, willBeInsertedIntoToolbar _: Bool) -> NSToolbarItem? {
         switch id {
         case Self.place:
-            let names = [String(localized: "Watch"), String(localized: "Guide"), String(localized: "Library")]
+            let names = Session.Place.allCases.map(\.title)
             let images = ["play.tv", "calendar.day.timeline.left", "film.stack"].enumerated().map { NSImage(systemSymbolName: $1, accessibilityDescription: names[$0]) ?? NSImage() }
             let item = NSToolbarItemGroup(itemIdentifier: id, images: images, selectionMode: .selectOne, labels: names, target: self, action: #selector(placeChanged(_:)))
             for (sub, name) in zip(item.subitems, names) { sub.toolTip = name }
             item.setSelected(true, at: session.place.rawValue)
             item.label = String(localized: "View")
             places = item
+            updatePlaces()
             return item
         case Self.now:
             let item = NSToolbarItem(itemIdentifier: id)
@@ -235,6 +245,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     }
 
     func validateToolbarItem(_: NSToolbarItem) -> Bool { true }
+
+    /// Without a source there is nothing to switch between.
+    private func updatePlaces() {
+        guard let places else { return }
+        places.autovalidates = false
+        for item in [places] + places.subitems { item.autovalidates = false; item.isEnabled = !session.sources.isEmpty }
+    }
 
     private func updateGuideItems() {
         for item in window?.toolbar?.items ?? [] where [Self.now, Self.day].contains(item.itemIdentifier) { item.isHidden = session.place != .guide }
@@ -450,9 +467,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             let isFavorite = session.now?.channel?.isFavorite ?? false
             item.title = isFavorite ? String(localized: "Remove from Favorites") : String(localized: "Add to Favorites")
             return id != nil
-        case #selector(showWatch(_:)): item.state = session.place == .watch ? .on : .off
-        case #selector(showGuide(_:)): item.state = session.place == .guide ? .on : .off
-        case #selector(showLibrary(_:)): item.state = session.place == .library ? .on : .off
+        case #selector(showWatch(_:)), #selector(showGuide(_:)), #selector(showLibrary(_:)):
+            let place: Session.Place = item.action == #selector(showWatch(_:)) ? .watch : item.action == #selector(showGuide(_:)) ? .guide : .library
+            item.state = session.place == place ? .on : .off
+            return !session.sources.isEmpty
+        case #selector(showNow(_:)): return !session.sources.isEmpty
         case #selector(previousDay(_:)), #selector(nextDay(_:)), #selector(zoomInGuide(_:)), #selector(zoomOutGuide(_:)): return session.place == .guide
         case #selector(refreshSources(_:)): return !session.sources.isEmpty && session.activity.isEmpty
         default: break

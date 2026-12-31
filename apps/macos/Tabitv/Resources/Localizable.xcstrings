@@ -44,7 +44,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "添加源"
+            "value" : "添加来源"
           }
         }
       }
@@ -60,7 +60,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "添加源…"
+            "value" : "添加来源…"
           }
         }
       }
@@ -76,7 +76,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "要添加此源吗？"
+            "value" : "要添加此来源吗？"
           }
         }
       }
@@ -141,6 +141,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "所有频道"
+          }
+        }
+      }
+    },
+    "Animation" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "アニメ"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "动画"
           }
         }
       }
@@ -305,6 +321,38 @@
         }
       }
     },
+    "Clear" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "消去"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "清除"
+          }
+        }
+      }
+    },
+    "Clear all recent channels?" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "最近見たチャンネルをすべて消去しますか?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要清除所有最近观看的频道吗？"
+          }
+        }
+      }
+    },
     "Clear Recents" : {
       "localizations" : {
         "ja" : {
@@ -401,6 +449,38 @@
         }
       }
     },
+    "Documentary" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ドキュメンタリー"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "纪录片"
+          }
+        }
+      }
+    },
+    "Drama" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ドラマ"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电视剧"
+          }
+        }
+      }
+    },
     "Edit" : {
       "localizations" : {
         "ja" : {
@@ -481,18 +561,50 @@
         }
       }
     },
+    "Exit Full Screen" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "フルスクリーンを解除"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "退出全屏幕"
+          }
+        }
+      }
+    },
     "Exit Picture in Picture" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ピクチャインピクチャを終了"
+            "value" : "ピクチャインピクチャを解除"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "退出画中画"
+          }
+        }
+      }
+    },
+    "Favorite" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "お気に入り"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "收藏"
           }
         }
       }
@@ -525,6 +637,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "文件"
+          }
+        }
+      }
+    },
+    "Film" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "映画"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电影"
           }
         }
       }
@@ -705,6 +833,38 @@
         }
       }
     },
+    "Hobby and Education" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "趣味・教育"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "兴趣与教育"
+          }
+        }
+      }
+    },
+    "Information" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "情報・ワイドショー"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "资讯"
+          }
+        }
+      }
+    },
     "Its channels, favorites and history go with it." : {
       "localizations" : {
         "ja" : {
@@ -759,6 +919,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ライブ"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "直播"
+          }
+        }
+      }
+    },
+    "LIVE" : {
+      "comment" : "Badge",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "LIVE"
           }
         },
         "zh-Hans" : {
@@ -833,6 +1010,22 @@
         }
       }
     },
+    "Music" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "音楽"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "音乐"
+          }
+        }
+      }
+    },
     "Mute" : {
       "localizations" : {
         "ja" : {
@@ -861,6 +1054,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "名称"
+          }
+        }
+      }
+    },
+    "News" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ニュース・報道"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新闻"
           }
         }
       }
@@ -1313,6 +1522,22 @@
         }
       }
     },
+    "Quit" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "終了"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "退出"
+          }
+        }
+      }
+    },
     "Quit tabitv" : {
       "localizations" : {
         "ja" : {
@@ -1404,7 +1629,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "刷新源"
+            "value" : "刷新来源"
           }
         }
       }
@@ -1420,7 +1645,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "源刷新间隔"
+            "value" : "来源刷新间隔"
           }
         }
       }
@@ -1516,7 +1741,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "移除源"
+            "value" : "移除来源"
           }
         }
       }
@@ -1692,7 +1917,23 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "源"
+            "value" : "来源"
+          }
+        }
+      }
+    },
+    "Sports" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "スポーツ"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "体育"
           }
         }
       }
@@ -1709,6 +1950,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "字幕"
+          }
+        }
+      }
+    },
+    "Subtitles %lld" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "字幕%lld"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "字幕 %lld"
           }
         }
       }
@@ -1830,13 +2087,13 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "提供元がこの動画を拒否しました。"
+            "value" : "この動画は提供元に拒否されました。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "提供方拒绝了此视频。"
+            "value" : "提供商拒绝了此视频。"
           }
         }
       }
@@ -1862,7 +2119,7 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "サーバーが応答しません。"
+            "value" : "サーバが応答しません。"
           }
         },
         "zh-Hans" : {
@@ -1917,6 +2174,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "无法连接此视频。"
+          }
+        }
+      }
+    },
+    "Theater" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "劇場・公演"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "戏剧"
           }
         }
       }
@@ -2118,7 +2391,7 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "消音を解除"
+            "value" : "消音解除"
           }
         },
         "zh-Hans" : {
@@ -2141,6 +2414,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "用户名"
+          }
+        }
+      }
+    },
+    "Variety" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "バラエティ"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "综艺"
           }
         }
       }
@@ -2253,6 +2542,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已观看"
+          }
+        }
+      }
+    },
+    "Welfare" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "福祉"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "公益"
           }
         }
       }

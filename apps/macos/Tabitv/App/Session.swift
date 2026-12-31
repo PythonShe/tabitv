@@ -30,7 +30,17 @@ final class Session {
         var isLive: Bool { if case .channel = self { true } else { false } }
     }
 
-    enum Place: Int { case watch, guide, library }
+    enum Place: Int, CaseIterable {
+        case watch, guide, library
+
+        var title: String {
+            switch self {
+            case .watch: String(localized: "Watch")
+            case .guide: String(localized: "Guide")
+            case .library: String(localized: "Library")
+            }
+        }
+    }
 
     enum Event {
         /// Something else is on, or about to be.

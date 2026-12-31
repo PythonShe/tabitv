@@ -316,6 +316,8 @@ final class ChannelListViewController: NSViewController, NSTableViewDataSource, 
         func result(_ title: String, _ detail: String, _ artwork: String?, _ name: String) -> NSView {
             let view = reuse(ResultRowView.identifier) { ResultRowView() }
             view.show(title: title, detail: detail, artwork: artwork, name: name)
+            let item = rows[row]
+            view.onPress = { [weak self] in self?.open(item, at: .now) }
             return view
         }
         switch rows[row] {
@@ -335,6 +337,7 @@ final class ChannelListViewController: NSViewController, NSTableViewDataSource, 
         case .channel(let channel):
             let view = reuse(ChannelRowView.identifier) { ChannelRowView() }
             view.show(channel, programme: programmes[channel.id], at: .now)
+            view.onPress = { [weak self] in self?.open(.channel(channel), at: .now) }
             return view
         case .broadcast(let hit):
             let time = hit.programme.start <= .now ? String(localized: "On Now") : hit.programme.start.formatted(.dateTime.weekday().hour().minute())
@@ -346,13 +349,24 @@ final class ChannelListViewController: NSViewController, NSTableViewDataSource, 
 
     // MARK: Context menu
 
+    private func clearRecents() {
+        guard let window = view.window else { return }
+        let alert = NSAlert()
+        alert.messageText = String(localized: "Clear all recent channels?")
+        alert.addButton(withTitle: String(localized: "Clear")).hasDestructiveAction = true
+        alert.addButton(withTitle: String(localized: "Cancel"))
+        alert.beginSheetModal(for: window) { [session] answer in
+            if answer == .alertFirstButtonReturn { Task { try? await session.catalog.clearRecents() } }
+        }
+    }
+
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         guard rows.indices.contains(table.clickedRow), let channel = rows[table.clickedRow].channel else { return }
         menu.addItem(ActionItem(channel.isFavorite ? String(localized: "Remove from Favorites") : String(localized: "Add to Favorites")) { [session] in session.toggleFavorite(channel) })
         if session.selection == .recents {
             menu.addItem(.separator())
-            menu.addItem(ActionItem(String(localized: "Clear Recents")) { [session] in Task { try? await session.catalog.clearRecents() } })
+            menu.addItem(ActionItem(String(localized: "Clear Recents")) { [weak self] in self?.clearRecents() })
         }
     }
 }

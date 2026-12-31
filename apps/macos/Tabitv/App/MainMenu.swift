@@ -45,7 +45,7 @@ enum MainMenu {
             item(String(localized: "Watch"), #selector(W.showWatch(_:)), "1"), item(String(localized: "Guide"), #selector(W.showGuide(_:)), "2"), item(String(localized: "Library"), #selector(W.showLibrary(_:)), "3"), .separator(),
             item(String(localized: "Now"), #selector(W.showNow(_:)), "t"), item(String(localized: "Previous Day"), #selector(W.previousDay(_:)), left, .option), item(String(localized: "Next Day"), #selector(W.nextDay(_:)), right, .option),
             item(String(localized: "Zoom In"), #selector(W.zoomInGuide(_:)), "+"), item(String(localized: "Zoom Out"), #selector(W.zoomOutGuide(_:)), "-"), .separator(),
-            item(String(localized: "Groups"), #selector(W.pickGroup(_:)), "g"),
+            item(String(localized: "Groups"), #selector(W.pickGroup(_:)), "g", [.command, .control]),
             item(String(localized: "Show Sidebar"), #selector(NSSplitViewController.toggleSidebar(_:)), "s", [.command, .control]), item(String(localized: "Enter Full Screen"), #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control]),
         ])
         let audio = NSMenuItem(title: String(localized: "Audio"), action: nil, keyEquivalent: ""), subtitles = NSMenuItem(title: String(localized: "Subtitles"), action: nil, keyEquivalent: "")
@@ -55,8 +55,8 @@ enum MainMenu {
             // Space itself belongs to whatever has the focus.
             item(String(localized: "Play"), #selector(W.togglePlay(_:)), "p", [.command, .option]), item(String(localized: "Back 10 Seconds"), #selector(W.skipBack(_:)), left, .command),
             item(String(localized: "Forward 10 Seconds"), #selector(W.skipForward(_:)), right, .command), item(String(localized: "Go to Live"), #selector(W.goLive(_:)), "l"), .separator(), audio, subtitles, .separator(),
-            item(String(localized: "Volume Up"), #selector(W.volumeUp(_:)), up), item(String(localized: "Volume Down"), #selector(W.volumeDown(_:)), down), item(String(localized: "Mute"), #selector(W.toggleMute(_:)), "m", [.command, .option]), .separator(),
-            item(String(localized: "Picture in Picture"), #selector(W.togglePictureInPicture(_:)), "p", [.command, .control]), item(String(localized: "Enhance Picture"), #selector(W.toggleEnhance(_:)), "e"),
+            item(String(localized: "Volume Up"), #selector(W.volumeUp(_:)), up), item(String(localized: "Volume Down"), #selector(W.volumeDown(_:)), down), item(String(localized: "Mute"), #selector(W.toggleMute(_:)), "m", [.command, .control]), .separator(),
+            item(String(localized: "Picture in Picture"), #selector(W.togglePictureInPicture(_:)), "p", [.command, .control]), item(String(localized: "Enhance Picture"), #selector(W.toggleEnhance(_:)), "e", [.command, .control]),
         ])
         _ = add(String(localized: "Channel"), [
             item(String(localized: "Previous Channel"), #selector(W.channelUp(_:)), up, [.command, .option]), item(String(localized: "Next Channel"), #selector(W.channelDown(_:)), down, [.command, .option]),

@@ -1,4 +1,5 @@
 import AppKit
+import Network
 import Testing
 @testable import TabiCatalog
 @testable import TabiPlayback
@@ -24,6 +25,61 @@ import Testing
         #expect(await stand.wait { !user.isHidden })
         await stand.shoot("welcome-login")
         await stand.close()
+    }
+
+    /// Two ways the introduction used to end in a dead end.
+    @Test func aWrongFileOrAMistypedAddressCanBeCorrected() async throws {
+        let stand = try await Stand()
+        let welcome = try #require(stand.find(AddSourceView.self))
+        let field = try #require(stand.find(NSTextField.self, in: welcome) { $0.contentType == .URL })
+        let file = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).txt")
+        try Data("Groceries: milk, eggs".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        welcome.take(file: file)
+        #expect(await stand.wait { stand.find(NSTextField.self, in: welcome) { $0.stringValue == String(localized: "This is not a playlist.") } != nil })
+        #expect(stand.session.sources.isEmpty)
+        await stand.shoot("welcome-problem")
+
+        // It takes the connection and never says a word.
+        let silent = try NWListener(using: .tcp)
+        nonisolated(unsafe) var held: [NWConnection] = []
+        silent.newConnectionHandler = { held.append($0); $0.start(queue: .global()) }
+        silent.start(queue: .global())
+        defer { silent.cancel(); held.forEach { $0.cancel() } }
+        #expect(await stand.wait { (silent.port?.rawValue ?? 0) != 0 })
+        welcome.take("http://127.0.0.1:\(silent.port!.rawValue)/list.m3u")
+        await stand.settle(0.5)
+        #expect(field.isEnabled)
+        welcome.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
+        welcome.take(stand.server.root.absoluteString + "/list.m3u")
+        #expect(await stand.wait { stand.session.channels.count == 16 })
+        await stand.close()
+    }
+
+    @Test func nothingLeadsNowhereInAnEmptyApp() async throws {
+        let stand = try await Stand()
+        let place = try #require(stand.window.window?.toolbar?.items.compactMap { $0 as? NSToolbarItemGroup }.first)
+        let guide = NSMenuItem(title: "", action: #selector(MainWindowController.showGuide(_:)), keyEquivalent: "")
+        #expect(!place.isEnabled && !stand.window.validateMenuItem(guide))
+        _ = try await stand.session.catalog.add(Stand.playlist(stand.server.root))
+        #expect(await stand.wait { place.isEnabled && stand.window.validateMenuItem(guide) })
+        stand.session.show(.library)
+        try await stand.session.catalog.remove(source: #require(stand.session.sources.first).id)
+        #expect(await stand.wait { stand.session.place == .watch && !place.isEnabled })
+        #expect(stand.window.window?.title == String(localized: "Watch"))
+        await stand.close()
+    }
+
+    /// Whatever the order of the languages in System Settings.
+    @Test func japaneseIsDrawnInJapaneseLetterforms() throws {
+        func fonts(_ text: String) -> Set<String> {
+            let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: Typeface.font(ofSize: 13, for: text)]))
+            return Set((CTLineGetGlyphRuns(line) as! [CTRun]).map { run in
+                CTFontCopyPostScriptName((CTRunGetAttributes(run) as NSDictionary)[kCTFontAttributeName] as! CTFont) as String
+            })
+        }
+        #expect(fonts("流れ星の旅。直す") == ["HiraginoSans-W3"])
+        #expect(!Typeface.isJapanese("BBC One"))
     }
 
     @Test func watchingAChannel() async throws {

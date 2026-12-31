@@ -16,7 +16,9 @@ One window, one video view that lives as long as the window.
   bar fades with the controls.
 - Guide and Library: the picture shrinks to a 320 pt tile at the bottom
   right. A click returns to Watch.
-- The title is what is on, never the name of the app.
+- The title is what is on, or the place when nothing is, never the name of
+  the app.
+- Without a source, Watch, Guide and Library are disabled.
 
 ## Player
 
@@ -69,8 +71,13 @@ recorders. The broadcast day starts at 04:00 Tokyo time.
 
 One field. An address, a login message or a dropped file goes in, and the app
 finds out what it is. A name and a password are asked only when the server
-wants them. Channels show up while the list is still loading.
+wants them. Channels show up while the list is still loading. A file is looked
+at before it is added, and typing stops a check that is under way.
 
 ## Languages
 
 Japanese, English and Simplified Chinese.
+
+Names and titles go through `Typeface`: macOS draws kanji in the letterforms
+of whichever language ranks first in System Settings, and Japanese programmes
+should look Japanese on every Mac.

@@ -21,9 +21,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let directory = ProcessInfo.processInfo.environment["TABITV_DATA"].map { URL(filePath: $0) } ?? URL.applicationSupportDirectory.appending(path: "tabitv")
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.session?.systemDidWake() } }
         Task {
-            guard let catalog = try? await Catalog.open(directory) else {
+            let catalog: Catalog
+            do { catalog = try await Catalog.open(directory) } catch {
                 let alert = NSAlert()
                 alert.messageText = String(localized: "The channel list cannot be opened.")
+                // A full disk or a missing permission is something to act on.
+                alert.informativeText = error.localizedDescription
+                alert.addButton(withTitle: String(localized: "Quit"))
                 alert.runModal()
                 return NSApp.terminate(nil)
             }

@@ -78,6 +78,16 @@ final class ControlBar: NSView {
         (NSImage(systemSymbolName: name, accessibilityDescription: label) ?? NSImage()).withSymbolConfiguration(.init(pointSize: size, weight: .medium)) ?? NSImage()
     }
 
+    /// Symbol, tooltip and spoken name say the same thing.
+    private func name(_ button: NSButton, _ symbol: String, _ label: String, _ size: CGFloat) {
+        guard button.toolTip != label || button.image?.accessibilityDescription != label || button === mute else { return }
+        button.image = Self.symbol(symbol, label, size)
+        button.toolTip = label
+        button.setAccessibilityLabel(label)
+    }
+
+    var isInPictureInPicture = false { didSet { if isInPictureInPicture != oldValue { update() } } }
+
     private func arrange(_ size: CGSize) {
         let inset: CGFloat = 18, time: CGFloat = 58
         elapsed.frame = CGRect(x: inset, y: 13, width: time, height: 16)
@@ -115,13 +125,15 @@ final class ControlBar: NSView {
         let player = session.player
         let isPlaying = session.isRunning
         let playLabel = isPlaying ? String(localized: "Pause") : String(localized: "Play")
-        play.image = Self.symbol(isPlaying ? "pause.fill" : "play.fill", playLabel, 22)
-        play.toolTip = playLabel
-        play.setAccessibilityLabel(playLabel)
+        name(play, isPlaying ? "pause.fill" : "play.fill", playLabel, 22)
+        name(pip, isInPictureInPicture ? "pip.exit" : "pip.enter", isInPictureInPicture ? String(localized: "Exit Picture in Picture") : String(localized: "Picture in Picture"), 15)
+        let isFull = window?.styleMask.contains(.fullScreen) == true
+        name(full, isFull ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right", isFull ? String(localized: "Exit Full Screen") : String(localized: "Full Screen"), 15)
         back.isEnabled = session.canSeek
         forward.isEnabled = session.canSeek
+        let muteLabel = player.isMuted ? String(localized: "Unmute") : String(localized: "Mute")
         let volumeSymbol = player.isMuted || player.volume == 0 ? "speaker.slash.fill" : player.volume < 0.34 ? "speaker.wave.1.fill" : player.volume < 0.67 ? "speaker.wave.2.fill" : "speaker.wave.3.fill"
-        mute.image = Self.symbol(volumeSymbol, player.isMuted ? String(localized: "Unmute") : String(localized: "Mute"), 14)
+        name(mute, volumeSymbol, muteLabel, 14)
         volume.floatValue = player.isMuted ? 0 : player.volume
         tracks.isEnabled = !player.tracks.tracks.filter { $0.kind != .video }.isEmpty
         let hasSubtitles = player.tracks.subtitle != nil
@@ -223,7 +235,7 @@ enum TrackMenu {
 
     private static func name(_ track: MediaTrack, _ index: Int) -> String {
         let language = track.language.flatMap { $0 == "und" ? nil : Locale.current.localizedString(forLanguageCode: $0) }
-        let base = track.title ?? language ?? String(localized: "Track \(index + 1)")
+        let base = track.title ?? language ?? (track.kind == .subtitle ? String(localized: "Subtitles \(index + 1)") : String(localized: "Track \(index + 1)"))
         return track.channels > 2 ? "\(base) 5.1" : base
     }
 }
@@ -267,7 +279,7 @@ final class LiveBadge: NSControl {
         let alpha: CGFloat = isEnabled ? 1 : 0.3
         let dot = NSBezierPath(ovalIn: CGRect(x: 5, y: bounds.midY - 3.5, width: 7, height: 7))
         if isAtEdge { NSColor.systemRed.withAlphaComponent(alpha).setFill(); dot.fill() } else { NSColor.white.withAlphaComponent(alpha * 0.8).setStroke(); dot.lineWidth = 1.5; dot.stroke() }
-        let text = NSAttributedString(string: "LIVE", attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .bold), .foregroundColor: NSColor.white.withAlphaComponent(isAtEdge ? alpha : alpha * 0.8)])
+        let text = NSAttributedString(string: String(localized: "LIVE", comment: "Badge"), attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .bold), .foregroundColor: NSColor.white.withAlphaComponent(isAtEdge ? alpha : alpha * 0.8)])
         text.draw(at: CGPoint(x: 17, y: bounds.midY - text.size().height / 2))
     }
 

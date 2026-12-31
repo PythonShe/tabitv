@@ -18,13 +18,19 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         super.init(window: window)
         window.delegate = self
+        tabs.selectedTabViewItemIndex = min(UserDefaults.standard.integer(forKey: Self.lastPane), tabs.tabViewItems.count - 1)
         window.center()
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
     /// Closing is as good as Return for what was being typed.
-    func windowShouldClose(_ window: NSWindow) -> Bool { window.makeFirstResponder(nil) }
+    func windowShouldClose(_ window: NSWindow) -> Bool {
+        if let tabs = window.contentViewController as? NSTabViewController { UserDefaults.standard.set(tabs.selectedTabViewItemIndex, forKey: Self.lastPane) }
+        return window.makeFirstResponder(nil)
+    }
+
+    private static let lastPane = "settingsPane"
 }
 
 /// The sources with add, remove and refresh, and the details of one.
@@ -80,6 +86,10 @@ final class SourcesPane: NSViewController, NSTableViewDataSource, NSTableViewDel
             [label(String(localized: "Name")), name], [label(String(localized: "Address")), address], [label(String(localized: "User Name")), user],
             [label(String(localized: "Password")), password], [label(String(localized: "Guide")), guide], [NSGridCell.emptyContentView, state],
         ])
+        for row in 0 ..< 5 {
+            guard let field = form.cell(atColumnIndex: 1, rowIndex: row).contentView, let title = form.cell(atColumnIndex: 0, rowIndex: row).contentView else { continue }
+            field.setAccessibilityTitleUIElement(title)
+        }
         form.column(at: 0).xPlacement = .trailing
         form.column(at: 0).width = 92
         form.rowAlignment = .firstBaseline
@@ -215,8 +225,10 @@ final class PlaybackPane: NSViewController {
         for hours in Self.hours { refresh.addItem(withTitle: Duration.seconds(hours * 3600).formatted(.units(allowed: [.days, .hours], width: .wide))) }
         refresh.target = self
         refresh.action = #selector(save)
+        let every = NSTextField(labelWithString: String(localized: "Refresh sources every"))
+        refresh.setAccessibilityTitleUIElement(every)
         let grid = NSGridView(views: [
-            [NSGridCell.emptyContentView, resume], [NSGridCell.emptyContentView, enhance], [NSTextField(labelWithString: String(localized: "Refresh sources every")), refresh],
+            [NSGridCell.emptyContentView, resume], [NSGridCell.emptyContentView, enhance], [every, refresh],
         ])
         grid.column(at: 0).xPlacement = .trailing
         grid.rowAlignment = .firstBaseline
