@@ -18,6 +18,7 @@ final class FrameProcessor {
     private var failedNoise: [Int]?
     private var failedUpscale: [Int]?
     private var load = LoadMeter()
+    private var lastTime: TimeInterval?
 
     /// What the stages are doing, for the debug overlay and tests.
     var activeStages: [String] { (deinterlacer?.isFollowing == true ? ["motion"] : []) + filters }
@@ -28,20 +29,29 @@ final class FrameProcessor {
         deinterlacer?.reset()
         noise?.reset()
         load.reset()
+        lastTime = nil
     }
 
     func process(_ frame: VideoFrame, output: (VideoFrame) -> Void) {
         let start = ProcessInfo.processInfo.systemUptime
         deinterlacer?.followsMotion = settings.enhance && frame.color.transfer == .sdr && load.level < 2
-        for picture in deinterlacer?.process(frame) ?? [frame] { enhance(picture, output: output) }
+        for picture in deinterlacer?.process(frame) ?? [frame] where isLater(picture) { enhance(picture, output: output) }
         load.note(work: ProcessInfo.processInfo.systemUptime - start - load.waiting, media: frame.duration,
                   followsMotion: deinterlacer?.isFollowing ?? false)
         load.waiting = 0
     }
 
     func finish(output: (VideoFrame) -> Void) {
-        for picture in deinterlacer?.finish() ?? [] { enhance(picture, output: output) }
+        for picture in deinterlacer?.finish() ?? [] where isLater(picture) { enhance(picture, output: output) }
         for picture in noise?.finish() ?? [] { output(upscale(picture)) }
+    }
+
+    /// Changing between film and video timing can overlap by a field. A larger
+    /// step back is a new timeline.
+    private func isLater(_ picture: VideoFrame) -> Bool {
+        if let lastTime, picture.pts <= lastTime + 1e-6, picture.pts > lastTime - 0.1 { return false }
+        lastTime = picture.pts
+        return true
     }
 
     /// Time the output callback spent waiting for room, which is not load.
@@ -71,6 +81,10 @@ final class FrameProcessor {
         if let noise {
             stages.append("noise")
             for picture in noise.process(frame) { output(upscale(picture)) }
+            if noise.isStuck {
+                failedNoise = size
+                self.noise = nil
+            }
         } else {
             output(upscale(frame))
         }
@@ -89,6 +103,7 @@ final class FrameProcessor {
             upscaler = SuperResolution(width: frame.width, height: frame.height, scale: scale)
             if upscaler == nil { failedUpscale = size }
         }
+        defer { if upscaler?.isStuck == true { failedUpscale = size; upscaler = nil } }
         return upscaler?.process(frame) ?? frame
     }
 }

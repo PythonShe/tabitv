@@ -195,8 +195,17 @@ import Testing
         for _ in 0 ..< 9 { #expect(d.decide(metrics(true, false)) == .interpolate) }
         for _ in 0 ..< 20 { #expect(d.decide(metrics(true, false)) == .weave(.current, shift: 0)) }
         // A still moment changes nothing, real interlace does at once.
-        for _ in 0 ..< 20 { #expect(d.decide(metrics(true, true)) == .weave(.current, shift: 0)) }
+        for _ in 0 ..< 10 { #expect(d.decide(metrics(true, true)) == .weave(.current, shift: 0)) }
+        for _ in 0 ..< 20 { #expect(d.decide(metrics(true, false)) == .weave(.current, shift: 0)) }
         #expect(d.decide(metrics(false, false)) == .interpolate)
         #expect(!d.isFilm)
+    }
+
+    @Test func slowMotionAfterACutIsNotTakenForWholePictures() {
+        var d = CadenceDetector()
+        for _ in 0 ..< 20 { _ = d.decide(metrics(true, false)) }
+        #expect(d.decide(metrics(true, false)) == .weave(.current, shift: 0))
+        for _ in 0 ..< 12 { _ = d.decide(metrics(true, true)) }
+        for _ in 0 ..< 20 { #expect(d.decide(metrics(true, true)) == .interpolate) }
     }
 }

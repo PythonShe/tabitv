@@ -6,8 +6,9 @@ import VideoToolbox
 
 private extension VTFrameProcessor {
     /// Runs one frame and waits. For the engine's own threads, which have
-    /// nothing else to do meanwhile.
-    func run(_ parameters: any VTFrameProcessorParameters) -> Bool {
+    /// nothing else to do meanwhile. Nil when no answer came: some input is
+    /// never answered, and a channel must not freeze over it.
+    func run(_ parameters: any VTFrameProcessorParameters) -> Bool? {
         final class Outcome: @unchecked Sendable { var ok = false }
         let done = DispatchSemaphore(value: 0)
         let outcome = Outcome()
@@ -15,8 +16,17 @@ private extension VTFrameProcessor {
             outcome.ok = error == nil
             done.signal()
         }
-        done.wait()
-        return outcome.ok
+        return done.wait(timeout: .now() + 2) == .success ? outcome.ok : nil
+    }
+}
+
+/// Times for VideoToolbox. It waits forever for a picture that is not later
+/// than the one before, which film cadence and bad streams can both produce.
+private struct SteadyTime {
+    private var count: Int64 = 0
+    mutating func next() -> CMTime {
+        count += 1
+        return CMTime(value: count, timescale: 60)
     }
 }
 
@@ -46,6 +56,9 @@ final class NoiseFilter {
     private var window: [Item] = []
     private var index = 0
     private var isFresh = true
+    private var time = SteadyTime()
+    /// No longer answers. Of no use for anything any more.
+    private(set) var isStuck = false
     let width: Int, height: Int, isTenBit: Bool
 
     static func supports(width: Int, height: Int) -> Bool {
@@ -80,7 +93,7 @@ final class NoiseFilter {
     func process(_ frame: VideoFrame) -> [VideoFrame] {
         guard let buffer = inputPool.make(width: width, height: height, format: format, extra: configuration.sourcePixelBufferAttributes),
               VTPixelTransferSessionTransferImage(transfer, from: frame.pixelBuffer, to: buffer) == noErr,
-              let item = VTFrameProcessorFrame(buffer: buffer, presentationTimeStamp: CMTime(seconds: frame.pts, preferredTimescale: 90_000))
+              let item = VTFrameProcessorFrame(buffer: buffer, presentationTimeStamp: time.next())
         else { return finish() + [frame] }
         window.append(Item(frame: frame, compressed: item))
         guard window.count - index > nextCount else { return [] }
@@ -119,7 +132,10 @@ final class NoiseFilter {
                   destinationFrame: target, filterStrength: Self.strength, hasDiscontinuity: isFresh)
         else { return item.frame }
         isFresh = false
-        guard processor.run(parameters) else { return item.frame }
+        guard !isStuck else { return item.frame }
+        let answer = processor.run(parameters)
+        isStuck = answer == nil
+        guard answer == true else { return item.frame }
         item.frame.color.attach(to: buffer)
         var out = item.frame
         out.pixelBuffer = buffer
@@ -139,6 +155,8 @@ final class SuperResolution {
     private let keepRange: any MTLComputePipelineState
     private let keepColour: any MTLComputePipelineState
     private let inputFormat: OSType
+    private var steady = SteadyTime()
+    private(set) var isStuck = false
     let width: Int, height: Int, scale: Float
 
     /// The factor to use, or nil when the size is unsupported or the window
@@ -188,13 +206,15 @@ final class SuperResolution {
                   VTPixelTransferSessionTransferImage(transfer, from: source, to: copy) == noErr else { return frame }
             source = copy
         }
-        let time = CMTime(seconds: frame.pts, preferredTimescale: 90_000)
+        guard !isStuck else { return frame }
+        let time = steady.next()
         let outWidth = Int((Float(width) * scale).rounded()), outHeight = Int((Float(height) * scale).rounded())
         guard let buffer = outputPool.make(width: outWidth, height: outHeight, format: inputFormat, extra: configuration.destinationPixelBufferAttributes),
               let input = VTFrameProcessorFrame(buffer: source, presentationTimeStamp: time),
               let output = VTFrameProcessorFrame(buffer: buffer, presentationTimeStamp: time) else { return frame }
-        guard processor.run(VTLowLatencySuperResolutionScalerParameters(sourceFrame: input, destinationFrame: output)),
-              let finished = finish(buffer, source: source) else { return frame }
+        let answer = processor.run(VTLowLatencySuperResolutionScalerParameters(sourceFrame: input, destinationFrame: output))
+        isStuck = answer == nil
+        guard answer == true, let finished = finish(buffer, source: source) else { return frame }
         frame.color.attach(to: finished)
         var out = frame
         out.pixelBuffer = finished

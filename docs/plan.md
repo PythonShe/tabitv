@@ -37,6 +37,8 @@ HLS            -> AVPlayer (frame output) --------------/
 - SDR goes to the screen in the colour space the system gives such video, not
   the one named after BT.709, which is darker. HDR10 keeps the light levels
   the stream states.
+- VideoToolbox gets a time of our own counting. It never answers when two
+  pictures carry the same one, so no wait on it is without a limit either.
 - Super resolution only supplies the luma. Colour comes from the source.
 - One Metal renderer for both paths: deinterlace, enhance, upscale, HDR.
 - AVPlayer handles HLS. When it cannot play a stream, FFmpeg

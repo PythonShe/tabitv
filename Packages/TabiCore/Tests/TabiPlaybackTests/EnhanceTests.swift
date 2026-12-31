@@ -1,6 +1,7 @@
 import CoreMedia
 import CoreVideo
 import Foundation
+import Synchronization
 import Testing
 import VideoToolbox
 @testable import TabiPlayback
@@ -112,6 +113,67 @@ struct Enhancement: CustomStringConvertible {
         // A fractal has detail nobody can guess, so this only catches a
         // broken picture. Broadcasts gain half a decibel, see docs/research.md.
         #expect(result.restored > 30)
+    }
+
+    private func pattern(_ width: Int, _ height: Int, _ value: (Int, Int) -> Double) -> CVPixelBuffer {
+        var buffer: CVPixelBuffer?
+        CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                            [kCVPixelBufferIOSurfacePropertiesKey: [String: Int](), kCVPixelBufferMetalCompatibilityKey: true] as CFDictionary, &buffer)
+        CVPixelBufferLockBaseAddress(buffer!, [])
+        defer { CVPixelBufferUnlockBaseAddress(buffer!, []) }
+        for plane in 0 ..< 2 {
+            let base = CVPixelBufferGetBaseAddressOfPlane(buffer!, plane)!.assumingMemoryBound(to: UInt8.self), stride = CVPixelBufferGetBytesPerRowOfPlane(buffer!, plane)
+            for y in 0 ..< height / (plane + 1) { for x in 0 ..< width { base[y * stride + x] = plane == 0 ? UInt8(value(x, y).rounded()) : 128 } }
+        }
+        return buffer!
+    }
+
+    /// Runs `body` on a thread of its own, which it may never leave.
+    private func returns(within time: TimeInterval, _ body: @escaping @Sendable () -> Void) async -> Bool {
+        await withCheckedContinuation { answer in
+            let done = DispatchSemaphore(value: 0)
+            Thread { body(); done.signal() }.start()
+            DispatchQueue.global().async { answer.resume(returning: done.wait(timeout: .now() + time) == .success) }
+        }
+    }
+
+    /// The first film picture can fall on the time of the last field before
+    /// it. The noise filter never answers to the same time twice, and the
+    /// channel froze.
+    @Test(arguments: 0 ..< 5) func filmMayStartAnywhereInItsPattern(start: Int) async {
+        let width = 720, height = 480, step = 1001.0 / 30000
+        let frames = (start ..< start + 25).map { k in
+            let fields = [(0, 0), (1, 1), (1, 2), (2, 3), (3, 3)][k % 5], base = Double(k / 5 * 4)
+            let picture = pattern(width, height) { x, y in
+                120 + 60 * sin((Double(x) + (base + Double(y & 1 == 0 ? fields.0 : fields.1)) * 12) * 0.2) * cos(Double(y) * 0.1)
+            }
+            return VideoFrame(pixelBuffer: picture, pts: Double(k - start) * step, duration: step, isInterlaced: true, displayAspect: 4 / 3, color: .hd)
+        }
+        let times = Mutex<[TimeInterval]>([]), film = Mutex(false)
+        #expect(await returns(within: 10) {
+            let processor = FrameProcessor()
+            for frame in frames { processor.process(frame) { picture in times.withLock { $0.append(picture.pts) } } }
+            film.withLock { $0 = processor.isFilm }
+            processor.finish { picture in times.withLock { $0.append(picture.pts) } }
+        })
+        let out = times.withLock { $0 }
+        #expect(film.withLock { $0 } && out.count > 20)
+        #expect(zip(out, out.dropFirst()).allSatisfy { $0 < $1 })
+    }
+
+    @Test func picturesWithTheSameTimeStopNothing() async {
+        let picture = pattern(640, 360) { x, y in 120 + 60 * sin(Double(x) * 0.3 + Double(y) * 0.4) }
+        let frames = (0 ..< 20).map { VideoFrame(pixelBuffer: picture, pts: Double($0 / 2) / 30, duration: 1.0 / 30, displayAspect: 16 / 9, color: .hd) }
+        let count = Mutex(0)
+        #expect(await returns(within: 10) {
+            let processor = FrameProcessor(), filter = NoiseFilter(width: 640, height: 360, isTenBit: false)
+            for frame in frames {
+                processor.process(frame) { _ in count.withLock { $0 += 1 } }
+                _ = filter?.process(frame)
+            }
+            processor.finish { _ in count.withLock { $0 += 1 } }
+        })
+        #expect(count.withLock { $0 } == 10)
     }
 
     @Test func strongColoursStayStrongAndInPlace() throws {

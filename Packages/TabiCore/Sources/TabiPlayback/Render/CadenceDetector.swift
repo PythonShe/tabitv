@@ -40,6 +40,8 @@ struct CadenceDetector: Sendable {
     private var overlayMisses = 0
     /// Both fields of a frame show the same moment, 25 or 30 times a second.
     private var whole: Match?
+    /// Frames in a row that say nothing for it any more.
+    private var idle = 0
 
     var isFilm: Bool { phase != nil }
 
@@ -74,7 +76,17 @@ struct CadenceDetector: Sendable {
 
         // One clean frame proves nothing: slow motion combs too little to be
         // seen, and weaving it would halve its pictures.
-        if whole.map({ isClean(sample, $0) }) != true { whole = findWhole() }
+        if let match = whole {
+            // The other weave no longer looks worse: a still picture, or slow
+            // motion of sixty fields after a cut.
+            let (own, other) = match == .current ? (metrics.totalCurrent, metrics.totalPrevious) : (metrics.totalPrevious, metrics.totalCurrent)
+            idle = isClean(sample, match == .current ? .previous : .current) && UInt64(own) * 2 >= UInt64(other) ? idle + 1 : 0
+            if !isClean(sample, match) || idle >= 12 { whole = nil }
+        }
+        if whole == nil {
+            idle = 0
+            whole = findWhole()
+        }
         return whole.map { .weave($0, shift: 0) } ?? .interpolate
     }
 
