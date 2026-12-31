@@ -142,6 +142,7 @@ final class AddSourceView: NSView, NSTextFieldDelegate {
 
     /// Fills in what was pasted, dropped or opened, and starts.
     func take(_ text: String) {
+        stop()
         // The login asked for belongs to another server.
         needsLogin = false
         user.stringValue = ""
@@ -153,24 +154,30 @@ final class AddSourceView: NSView, NSTextFieldDelegate {
 
     @objc private func submit() {
         guard work == nil, !field.stringValue.isEmpty else { return }
-        problem.stringValue = ""
-        spinner.startAnimation(nil)
         let text = field.stringValue, name = needsLogin ? user.stringValue : nil, secret = needsLogin ? password.stringValue : nil
+        check(orFail: .unreachable) { [self] in
+            let found = try await SourceDetector().detect(text, username: name, password: secret)
+            try Task.checkCancellation()
+            switch found {
+            case .source(let source): try await save(source)
+            case .needsLogin:
+                needsLogin = true
+                window?.makeFirstResponder(user)
+            }
+        }
+    }
+
+    /// One at a time: whatever comes later replaces it.
+    private func check(orFail problem: CatalogError, _ body: @escaping () async throws -> Void) {
+        stop()
+        self.problem.stringValue = ""
+        spinner.startAnimation(nil)
         work = Task {
             defer {
                 // Cancelled, there may be another one by now.
                 if !Task.isCancelled { stop(); updateButtons() }
             }
-            do {
-                let found = try await SourceDetector().detect(text, username: name, password: secret)
-                try Task.checkCancellation()
-                switch found {
-                case .source(let source): try await save(source)
-                case .needsLogin:
-                    needsLogin = true
-                    window?.makeFirstResponder(user)
-                }
-            } catch { if !Task.isCancelled { fail((error as? CatalogError) ?? .unreachable) } }
+            do { try await body() } catch { if !Task.isCancelled { fail((error as? CatalogError) ?? problem) } }
         }
         updateButtons()
     }
@@ -199,13 +206,11 @@ final class AddSourceView: NSView, NSTextFieldDelegate {
     }
 
     func take(file url: URL) {
-        problem.stringValue = ""
-        Task {
-            do {
-                guard try await SourceDetector.isPlaylist(file: url) else { return fail(.notAPlaylist) }
-                let bookmark = try await Self.bookmark(url)
-                try await save(Source(kind: .file, name: url.deletingPathExtension().lastPathComponent, url: "", bookmark: bookmark))
-            } catch { fail(.notFound) }
+        check(orFail: .notFound) { [self] in
+            guard try await SourceDetector.isPlaylist(file: url) else { throw CatalogError.notAPlaylist }
+            let bookmark = try await Self.bookmark(url)
+            try Task.checkCancellation()
+            try await save(Source(kind: .file, name: url.deletingPathExtension().lastPathComponent, url: "", bookmark: bookmark))
         }
     }
 

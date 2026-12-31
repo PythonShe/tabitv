@@ -72,7 +72,8 @@ recorders. The broadcast day starts at 04:00 Tokyo time.
 One field. An address, a login message or a dropped file goes in, and the app
 finds out what it is. A name and a password are asked only when the server
 wants them. Channels show up while the list is still loading. A file is looked
-at before it is added, and typing stops a check that is under way.
+at before it is added. One check runs at a time: typing stops it, and whatever is
+dropped or opened later replaces it.
 
 ## Languages
 

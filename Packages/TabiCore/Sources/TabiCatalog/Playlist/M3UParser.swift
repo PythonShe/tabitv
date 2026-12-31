@@ -87,6 +87,12 @@ public struct M3UParser {
         return sawHeader || count > 0
     }
 
+    /// Addresses and nothing else, which works as a list too.
+    static func isBareList(_ text: String) -> Bool {
+        text.split(whereSeparator: \.isNewline).lazy.map { $0.trimmingCharacters(in: .whitespaces.union(["\u{FEFF}"])) }
+            .first { !$0.isEmpty && !$0.hasPrefix("#") }.map(startsWithScheme) ?? false
+    }
+
     private static func startsWithScheme(_ line: String) -> Bool {
         guard let colon = line.utf8.firstIndex(of: 0x3A), colon > line.startIndex, line[colon...].hasPrefix("://") else { return false }
         return line[..<colon].utf8.allSatisfy { (0x41 ... 0x5A).contains($0) || (0x61 ... 0x7A).contains($0) || (0x30 ... 0x39).contains($0) || $0 == 0x2B || $0 == 0x2D || $0 == 0x2E }

@@ -76,7 +76,7 @@ public struct SourceDetector: Sendable {
         // A bare transport stream works as a channel of its own.
         if head.starts(with: [0x1F, 0x8B]) || Importer.isTransportStream(head) { return true }
         let text = String(decoding: head, as: UTF8.self)
-        return text.contains("#EXTM3U") || text.contains("#EXTINF") || M3UParser.isStream(head)
+        return text.contains("#EXTM3U") || text.contains("#EXTINF") || M3UParser.isStream(head) || M3UParser.isBareList(text)
     }
 
     private func isXtream(_ url: URL) async throws -> Bool {

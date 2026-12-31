@@ -429,6 +429,13 @@ import Testing
         await #expect(throws: CatalogError.wrongLogin) { try await detector.detect("Host: \(root)\nUsername: a\nPassword: b") }
         await #expect(throws: CatalogError.notAPlaylist) { try await detector.detect("\(root)/page") }
         await #expect(throws: CatalogError.notAPlaylist) { try await detector.detect("hello") }
+        // What the importer reads must not be turned away.
+        let file = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).m3u")
+        defer { try? FileManager.default.removeItem(at: file) }
+        for (text, isList) in [("\u{FEFF}# mine\r\nhttp://h/1.ts\r\nhttp://h/2.ts\r\n", true), ("Look at\nhttp://h/1.ts", false), ("# nothing", false)] {
+            try Data(text.utf8).write(to: file)
+            #expect(try await SourceDetector.isPlaylist(file: file) == isList)
+        }
         await #expect(throws: CatalogError.notFound) { try await detector.detect("\(root)/nothing.m3u") }
     }
 
