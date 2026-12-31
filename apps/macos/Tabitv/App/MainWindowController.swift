@@ -169,7 +169,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     func windowDidEnterFullScreen(_: Notification) { updateImmersive(); stage.video.controls.update() }
 
-    func windowDidExitFullScreen(_: Notification) {
+    func windowDidExitFullScreen(_: Notification) { leftFullScreen() }
+    func windowDidFailToEnterFullScreen(_: NSWindow) { leftFullScreen() }
+
+    private func leftFullScreen() {
         if sidebarWasOpen { sidebarItem.isCollapsed = false }
         updateImmersive()
         stage.video.controls.update()
