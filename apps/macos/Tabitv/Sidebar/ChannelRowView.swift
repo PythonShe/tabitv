@@ -35,7 +35,7 @@ final class ChannelRowView: NSTableCellView {
 
     override func layout() {
         super.layout()
-        let w = bounds.width, right: CGFloat = 46
+        let w = bounds.width, right: CGFloat = number.stringValue.isEmpty ? 6 : 46
         logo.frame = CGRect(x: 4, y: 12, width: 44, height: 28)
         name.frame = CGRect(x: 58, y: hasGuide ? 8 : 17, width: max(0, w - 58 - right), height: 17)
         title.frame = CGRect(x: 58, y: 25, width: max(0, w - 58 - 6), height: 16)
@@ -52,6 +52,7 @@ final class ChannelRowView: NSTableCellView {
         logo.show(channel.logo, name: channel.name)
         name.stringValue = channel.name
         name.textColor = channel.isMissing ? .tertiaryLabelColor : .labelColor
+        if number.stringValue.isEmpty != (channel.number == nil) { needsLayout = true }
         number.stringValue = channel.number.map(String.init) ?? ""
         star.isHidden = !channel.isFavorite
         hasGuide = channel.hasGuide

@@ -350,6 +350,20 @@ import Testing
         await stand.close()
     }
 
+    @Test func logosKnowWhereTheyVanish() throws {
+        func logo(_ gray: CGFloat, fills: Bool) throws -> Picture {
+            let context = try #require(CGContext(data: nil, width: 80, height: 40, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.setFillColor(gray: gray, alpha: 1)
+            context.fill(fills ? CGRect(x: 0, y: 0, width: 80, height: 40) : CGRect(x: 10, y: 10, width: 40, height: 10))
+            let image = try #require(context.makeImage())
+            return try #require(Artwork.displayReady(image))
+        }
+        let black = try logo(0.1, fills: false), white = try logo(1, fills: false), full = try logo(0.1, fills: true)
+        #expect(black.vanishesOnDark && !black.vanishesOnLight)
+        #expect(white.vanishesOnLight && !white.vanishesOnDark)
+        #expect(!full.vanishesOnDark && !full.vanishesOnLight)
+    }
+
     @Test func everythingIsTranslated() throws {
         let url = try #require(Bundle(for: Stand.self).url(forResource: "ja", withExtension: "lproj"))
         let strings = try #require(NSDictionary(contentsOf: url.appending(path: "Localizable.strings")))

@@ -1,14 +1,27 @@
 import AppKit
 import ImageIO
 
+/// A loaded picture and how it gets along with its background.
+final class Picture: Sendable {
+    let image: CGImage
+    /// Transparent, with parts that vanish on a dark or a light background.
+    let vanishesOnDark: Bool, vanishesOnLight: Bool
+
+    init(_ image: CGImage, vanishesOnDark: Bool = false, vanishesOnLight: Bool = false) {
+        self.image = image
+        self.vanishesOnDark = vanishesOnDark
+        self.vanishesOnLight = vanishesOnLight
+    }
+}
+
 /// Loads channel logos and posters: small, cached on disk, a few at a time.
 @MainActor
 final class Artwork {
     static let shared = Artwork()
 
-    private let cache = NSCache<NSString, CGImage>()
+    private let cache = NSCache<NSString, Picture>()
     private var running: [String: Task<Answer, Never>] = [:]
-    private enum Answer: Sendable { case image(CGImage), broken, unreachable }
+    private enum Answer: Sendable { case image(Picture), broken, unreachable }
     /// Addresses with no picture behind them, so that scrolling does not ask again and again.
     private var failed: Set<String> = []
     private static let session: URLSession = {
@@ -23,9 +36,9 @@ final class Artwork {
 
     init() { cache.totalCostLimit = 128 << 20 }
 
-    func cached(_ address: String, pixels: Int) -> CGImage? { cache.object(forKey: "\(pixels)|\(address)" as NSString) }
+    func cached(_ address: String, pixels: Int) -> Picture? { cache.object(forKey: "\(pixels)|\(address)" as NSString) }
 
-    func image(_ address: String, pixels: Int) async -> CGImage? {
+    func image(_ address: String, pixels: Int) async -> Picture? {
         let key = "\(pixels)|\(address)"
         if let hit = cache.object(forKey: key as NSString) { return hit }
         if failed.contains(address) { return nil }
@@ -37,7 +50,7 @@ final class Artwork {
         running[key] = nil
         switch answer {
         case .image(let image):
-            cache.setObject(image, forKey: key as NSString, cost: image.bytesPerRow * image.height)
+            cache.setObject(image, forKey: key as NSString, cost: image.image.bytesPerRow * image.image.height)
             return image
         case .broken: failed.insert(address)
         case .unreachable: break
@@ -54,16 +67,31 @@ final class Artwork {
             kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: pixels,
             kCGImageSourceShouldCacheImmediately: true, kCGImageSourceCreateThumbnailWithTransform: true,
         ] as CFDictionary) else { return .broken }
-        return .image(displayReady(image) ?? image)
+        return .image(displayReady(image) ?? Picture(image))
     }
 
     /// In the layout the window server takes as it is. Anything else, and
     /// PNGs are always something else, is converted on the main thread.
-    private nonisolated static func displayReady(_ image: CGImage) -> CGImage? {
+    nonisolated static func displayReady(_ image: CGImage) -> Picture? {
         guard let space = CGColorSpace(name: CGColorSpace.sRGB),
               let context = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return nil }
         context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
-        return context.makeImage()
+        guard let made = context.makeImage() else { return nil }
+        guard let data = context.data else { return Picture(made) }
+        var solid = 0, dark = 0, light = 0
+        for y in 0 ..< context.height {
+            let row = data.advanced(by: y * context.bytesPerRow).assumingMemoryBound(to: UInt8.self)
+            for x in 0 ..< context.width where row[x * 4 + 3] > 127 {
+                let p = row + x * 4, alpha = Int(p[3])
+                // Premultiplied, blue first.
+                let luma = (Int(p[0]) * 7 + Int(p[1]) * 72 + Int(p[2]) * 21) * 255 / (alpha * 100)
+                solid += 1
+                if luma < 70 { dark += 1 } else if luma > 225 { light += 1 }
+            }
+        }
+        // A picture that fills its frame brings its own background.
+        guard solid > 0, solid * 100 < context.width * context.height * 90 else { return Picture(made) }
+        return Picture(made, vanishesOnDark: dark * 4 > solid, vanishesOnLight: light * 4 > solid)
     }
 }
 
@@ -72,6 +100,7 @@ final class LogoView: NSView {
     private let image = CALayer()
     private let letter = NSTextField(labelWithString: "")
     private var address: String?
+    private var picture: Picture? { didSet { needsDisplay = true } }
     private var task: Task<Void, Never>?
     var fills = false { didSet { image.contentsGravity = fills ? .resizeAspectFill : .resizeAspect; needsLayout = true } }
     var cornerRadius: CGFloat = 5 { didSet { layer?.cornerRadius = cornerRadius } }
@@ -93,7 +122,11 @@ final class LogoView: NSView {
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
     override var wantsUpdateLayer: Bool { true }
-    override func updateLayer() { layer?.backgroundColor = NSColor.quaternarySystemFill.cgColor }
+    override func updateLayer() {
+        let isDark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        let plate = isDark && picture?.vanishesOnDark == true ? NSColor(white: 0.92, alpha: 1) : !isDark && picture?.vanishesOnLight == true ? NSColor(white: 0.25, alpha: 1) : .quaternarySystemFill
+        layer?.backgroundColor = plate.cgColor
+    }
 
     override func layout() {
         super.layout()
@@ -125,10 +158,11 @@ final class LogoView: NSView {
         }
     }
 
-    private func set(_ picture: CGImage?) {
+    private func set(_ picture: Picture?) {
+        self.picture = picture
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        image.contents = picture
+        image.contents = picture?.image
         CATransaction.commit()
         letter.isHidden = picture != nil
     }
