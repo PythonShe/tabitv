@@ -25,4 +25,8 @@ if pgrep -f "^$app/" >/dev/null; then
     exit 1
 fi
 rm -rf "$app"
-ditto "$built" "$app" && echo "installed $app"
+ditto "$built" "$app" || exit 1
+# The copy keeps the date of the build folder, which an incremental build does
+# not renew, and macOS would go on showing the icon it has cached.
+touch "$app"
+echo "installed $app"
