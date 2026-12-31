@@ -82,7 +82,7 @@ public final class Player {
         opening = nil
         let old = engine
         engine = nil
-        renderer.setSource(nil)
+        show(nil)
         transport.async {
             previous?.close()
             old?.stop()
@@ -148,6 +148,7 @@ public final class Player {
         set {
             settings.enhance = newValue
             renderer.setEnhance(newValue)
+            feed?.setEnhance(newValue)
             engine?.setSettings(settings)
         }
     }
@@ -165,6 +166,24 @@ public final class Player {
         engine?.setVisible(visible)
     }
 
+    /// Sends the picture somewhere else than the renderer, for Picture in
+    /// Picture; nil brings it back. Playback does not notice.
+    public var feed: PictureFeed? {
+        didSet {
+            guard feed !== oldValue else { return }
+            oldValue?.setSource(nil)
+            feed?.setEnhance(settings.enhance)
+            feed?.setAspect(aspect)
+            show(engine)
+        }
+    }
+
+    private func show(_ source: (any FrameSource)?) {
+        // A picture is handed out once, so there is one taker at a time.
+        renderer.setSource(feed == nil ? source : nil)
+        feed?.setSource(source)
+    }
+
     /// The Mac woke up, so every open connection is dead.
     public func systemDidWake() { engine?.networkCameBack() }
 
@@ -172,6 +191,8 @@ public final class Player {
 
     public var position: TimeInterval { engine?.position ?? item?.startAt ?? 0 }
     public var duration: TimeInterval? { engine?.duration }
+    /// Some servers only send a file from its beginning.
+    public var canSeek: Bool { engine?.canSeek ?? false }
     public var isLive: Bool { item?.kind == .live && engine?.isLive ?? true }
     public var liveDelay: TimeInterval { engine?.liveDelay ?? 0 }
     public var stats: PlaybackStats { engine?.stats ?? PlaybackStats() }
@@ -212,7 +233,7 @@ public final class Player {
         self.opening = opening
         let old = engine
         engine = nil
-        renderer.setSource(nil)
+        show(nil)
         let subtitles = prefersSubtitles
         transport.async {
             previous?.close()
@@ -284,7 +305,7 @@ public final class Player {
         engine.setSettings(settings)
         engine.setVisible(isVisible)
         engine.setDualMono(dualMono)
-        renderer.setSource(engine)
+        show(engine)
         engine.start { [weak self] event in
             Task { @MainActor in
                 guard let self, current == self.generation else { return }
@@ -304,6 +325,7 @@ public final class Player {
             onEvent?(.tracks(selection))
         case .aspect(let value):
             aspect = value
+            feed?.setAspect(value)
             onEvent?(.aspect(value))
         }
     }

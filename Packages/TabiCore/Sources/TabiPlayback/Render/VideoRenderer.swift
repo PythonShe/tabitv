@@ -156,9 +156,20 @@ public final class VideoRenderer: NSObject, CAMetalDisplayLinkDelegate, @uncheck
         let interval = lastTimestamp > 0 ? update.targetPresentationTimestamp - lastTimestamp : 1 / 60
         lastTimestamp = update.targetPresentationTimestamp
         let half = min(max(interval, 1 / 240), 1 / 30) / 2
-        let (source, redraw, clear, enhance) = lock.withLock {
+        let texture = update.drawable.texture
+        guard advance(to: update.targetPresentationTimestamp, halfRefresh: half, size: CGSize(width: texture.width, height: texture.height)),
+              let commands = gpu.queue.makeCommandBuffer() else { return }
+        draw(frame, to: texture, enhance: lock.withLock { enhance }, commands: commands)
+        commands.present(update.drawable)
+        commands.commit()
+        if frame != nil { lock.withLock { _presented += 1 } }
+    }
+
+    /// Takes what is due from the source; true when there is something to draw.
+    private func advance(to hostTime: CFTimeInterval, halfRefresh: TimeInterval, size: CGSize) -> Bool {
+        let (source, redraw, clear) = lock.withLock {
             defer { needsRedraw = false; wantsClear = false }
-            return (self.source, needsRedraw, wantsClear, self.enhance)
+            return (self.source, needsRedraw, wantsClear)
         }
         if clear {
             frame = nil
@@ -166,24 +177,29 @@ public final class VideoRenderer: NSObject, CAMetalDisplayLinkDelegate, @uncheck
             overlayVersion = -1
         }
         var dirty = redraw
-        if let next = source?.nextFrame(hostTime: update.targetPresentationTimestamp, halfRefresh: half) {
+        if let next = source?.nextFrame(hostTime: hostTime, halfRefresh: halfRefresh) {
             frame = next
             dirty = true
         }
         if let source, frame != nil {
-            let size = CGSize(width: update.drawable.texture.width, height: update.drawable.texture.height)
-            let current = source.overlays(hostTime: update.targetPresentationTimestamp, pictureSize: size)
+            let current = source.overlays(hostTime: hostTime, pictureSize: size)
             if current.version != overlayVersion {
                 overlayVersion = current.version
                 overlayTextures = current.items.compactMap { item in makeTexture(item.image).map { ($0, item.rect) } }
                 dirty = true
             }
         }
-        guard dirty, let commands = gpu.queue.makeCommandBuffer() else { return }
-        draw(frame, to: update.drawable.texture, enhance: enhance, commands: commands)
-        commands.present(update.drawable)
+        return dirty
+    }
+
+    /// Draws what is due at `hostTime` for somebody other than the layer.
+    /// `target` is asked for a texture only when there is a new picture.
+    func drawNext(hostTime: CFTimeInterval, size: CGSize, to target: (VideoFrame) -> (any MTLTexture)?, done: @escaping @Sendable () -> Void) {
+        guard advance(to: hostTime, halfRefresh: 1 / 120, size: size), let frame, let texture = target(frame),
+              let commands = gpu.queue.makeCommandBuffer() else { return }
+        draw(frame, to: texture, enhance: lock.withLock { enhance }, commands: commands)
+        commands.addCompletedHandler { _ in done() }
         commands.commit()
-        if frame != nil { lock.withLock { _presented += 1 } }
     }
 
     /// Draws one picture. Also the entry point for offscreen tests.
