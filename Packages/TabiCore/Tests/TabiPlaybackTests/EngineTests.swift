@@ -574,8 +574,9 @@ import Testing
     /// when requests fail, and keeps it long after they work again.
     /// To a film the same looks like its end. The server may be gone for some
     /// seconds more, or for good.
-    @Test(arguments: [(true, 0.0), (false, 0), (false, 5), (false, .infinity)])
-    func thePictureComesBackAfterTheNetworkDoes(isLive: Bool, outage: TimeInterval) async throws {
+    /// Or only the picture keeps failing, and the sound does not.
+    @Test(arguments: [(true, 0.0, false), (true, 8, true), (false, 0, false), (false, 5, false), (false, .infinity, false)])
+    func thePictureComesBackAfterTheNetworkDoes(isLive: Bool, outage: TimeInterval, onlyPicture: Bool) async throws {
         let folder = Fixtures.directory, type = "application/vnd.apple.mpegurl"
         let hls = ["-f", "hls", "-hls_time", "2", "-hls_list_size", "0", "-hls_segment_filename"]
         let source = try Fixtures.make("live.ts", Fixtures.ts(seconds: 40)).path
@@ -592,7 +593,7 @@ import Testing
         }
         let lostAt = Mutex(Date?.none)
         let server = try await FaultServer { _, path, _ in
-            if let lost = lostAt.withLock({ $0 }), -lost.timeIntervalSinceNow < outage { return .init(status: 503) }
+            if let lost = lostAt.withLock({ $0 }), -lost.timeIntervalSinceNow < outage, !onlyPicture || path.hasPrefix("/pv") && path.hasSuffix(".ts") { return .init(status: 503) }
             switch path {
             case "/master.m3u8": return .init(contentType: type, body: master, sendsLength: true)
             case "/pv.m3u8": return .init(contentType: type, body: list(video), sendsLength: true)
@@ -607,12 +608,15 @@ import Testing
         let player = Player()
         player.setVolume(0, muted: true)
         player.play(.init(StreamRequest(url: server.url("/master.m3u8")), kind: isLive ? .live : .recording))
-        let deadline = Date(timeIntervalSinceNow: 34)
+        let deadline = Date(timeIntervalSinceNow: 38)
         // The picture is lost at 10 seconds.
-        var isLost = false, seen: [TimeInterval] = []
-        player.onEvent = { if case .state(.buffering(reconnecting: true)) = $0 { isLost = true; lostAt.withLock { $0 = $0 ?? .now } } }
+        var isLost = false, failures = 0, seen: [TimeInterval] = []
+        player.onEvent = {
+            if case .state(.buffering(reconnecting: true)) = $0 { isLost = true; lostAt.withLock { $0 = $0 ?? .now } }
+            if case .state(.failed) = $0 { failures += 1 }
+        }
         while seen.count < 30, Date() < deadline {
-            if case .failed = player.state { break }
+            if failures > 0 { break }
             let frame = player.frameSource?.nextFrame(hostTime: CFTimeInterval(DispatchTime.now().uptimeNanoseconds) / 1e9, halfRefresh: 0.004)
             if isLost, let frame { seen.append(frame.pts) }
             try await Task.sleep(for: .milliseconds(8))
@@ -624,7 +628,7 @@ import Testing
             // Trying again goes on from here.
             #expect(player.item.map { $0.startAt > 9 } == true)
         } else {
-            #expect(player.state == .playing && seen.count >= 30)
+            #expect(player.state == .playing && seen.count >= 30 && failures == 0)
             #expect(isLive || seen.allSatisfy { $0 > 9 })
         }
         await player.shutDown()
@@ -661,8 +665,22 @@ import Testing
         let deadline = Date(timeIntervalSinceNow: 34)
         while player.tracks.tracks.isEmpty, Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
         // Not the one the languages of this Mac lead to.
-        let other = try #require(player.tracks.tracks.first { $0.kind == .audio && $0.id != player.tracks.audio })
+        let first = try #require(player.tracks.audio)
+        let other = try #require(player.tracks.tracks.first { $0.kind == .audio && $0.id != first })
         player.selectAudio(other.id)
+        player.selectAudio(first)
+        while !isLost.withLock({ $0 }), Date() < deadline {
+            _ = player.frameSource?.nextFrame(hostTime: CFTimeInterval(DispatchTime.now().uptimeNanoseconds) / 1e9, halfRefresh: 0.004)
+            try await Task.sleep(for: .milliseconds(8))
+        }
+        // What is asked for before the source is open again counts too.
+        player.selectAudio(other.id)
+        player.setPaused(true)
+        player.seek(to: 20)
+        #expect(player.position == 20)
+        try await Task.sleep(for: .seconds(4))
+        #expect(player.state == .paused && (17 ... 21).contains(player.position))
+        player.setPaused(false)
         var seen = 0
         while seen < 30, Date() < deadline {
             let frame = player.frameSource?.nextFrame(hostTime: CFTimeInterval(DispatchTime.now().uptimeNanoseconds) / 1e9, halfRefresh: 0.004)
@@ -671,6 +689,7 @@ import Testing
         }
         #expect(seen >= 30)
         #expect(other.language != nil && chosen() == other.language)
+        #expect(player.position > 17)
         await player.shutDown()
     }
 

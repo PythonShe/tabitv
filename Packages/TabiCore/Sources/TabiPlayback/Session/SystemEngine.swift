@@ -349,7 +349,8 @@ final class SystemEngine: NSObject, PlaybackEngine, AVPlayerItemLegibleOutputPus
         case .playing:
             let blindSince = lock.withLock { () -> TimeInterval? in
                 waitingSince = nil
-                guard !hasPicture, isVisible, aspect > 0 else { return nil }
+                // Opened again after a loss, the codec is known to work.
+                guard !hasPicture, !expectsPicture, isVisible, aspect > 0 else { return nil }
                 playingBlindSince = playingBlindSince ?? now
                 return playingBlindSince
             }
@@ -380,7 +381,7 @@ final class SystemEngine: NSObject, PlaybackEngine, AVPlayerItemLegibleOutputPus
                 return waitingSince!
             }
             // Plenty of data and still no start: the codec is the problem.
-            if !picture, now - since > 2.5, buffered > 4 { return setState(.failed(.unsupported)) }
+            if !picture, !expectsPicture, now - since > 2.5, buffered > 4 { return setState(.failed(.unsupported)) }
             if picture || state != .opening { setState(.buffering(reconnecting: now - since > 5)) }
             if now - since > (picture ? Self.patience : Self.startPatience) { fail(URLError(.timedOut)) }
         @unknown default: break

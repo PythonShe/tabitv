@@ -62,6 +62,7 @@ public final class Player {
         var last = Date.distantPast
         var hadPicture = false
         var isWaiting = false
+        var place: TimeInterval = 0
         var tracks: TrackSelection?
         static let limit = 3
     }
@@ -134,8 +135,9 @@ public final class Player {
     public func seek(to time: TimeInterval) {
         guard var item else { return }
         // An engine that failed or finished has let go of its connection.
-        let isGone = if case .failed = state { true } else { recovery.isWaiting }
-        if isGone, item.kind != .live {
+        if recovery.isWaiting {
+            recovery.place = max(0, time)
+        } else if case .failed = state, item.kind != .live {
             item.startAt = max(0, time)
             play(item)
         } else {
@@ -209,7 +211,10 @@ public final class Player {
 
     // MARK: Reading state
 
-    public var position: TimeInterval { engine?.position ?? item?.startAt ?? 0 }
+    public var position: TimeInterval {
+        if recovery.isWaiting, item?.kind != .live { return recovery.place }
+        return engine?.position ?? item?.startAt ?? 0
+    }
     public var duration: TimeInterval? { engine?.duration }
     /// Some servers only send a file from its beginning.
     public var canSeek: Bool { engine?.canSeek ?? false }
@@ -352,7 +357,8 @@ public final class Player {
         case .tracks(let selection):
             tracks = selection
             onEvent?(.tracks(selection))
-            chooseTracksAgain()
+            // The old engine still answers while the new one waits.
+            if recovery.isWaiting { recovery.tracks = selection } else { chooseTracksAgain() }
         case .aspect(let value):
             aspect = value
             feed?.setAspect(value)
@@ -409,19 +415,20 @@ public final class Player {
         guard let item, recovery.count < Recovery.limit else { return false }
         recovery.count += 1
         recovery.last = .now
-        recovery.isWaiting = true
         if (engine as? SystemEngine)?.hasShownPicture == true { recovery.hadPicture = true }
         if !tracks.tracks.isEmpty { recovery.tracks = tracks }
         setState(.buffering(reconnecting: true))
         let current = generation
         // An engine that failed no longer knows how far it got.
-        let reached = position, place = reached > 1 ? reached : item.startAt
+        let reached = position
+        recovery.place = reached > 1 ? reached : item.startAt
+        recovery.isWaiting = true
         Task {
             if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
             // Another channel, or a seek that opened it already.
             guard current == generation, var item = self.item else { return }
             recovery.isWaiting = false
-            if item.kind != .live { item.startAt = place }
+            if item.kind != .live { item.startAt = recovery.place }
             self.item = item
             load(item, preferring: .system)
         }
