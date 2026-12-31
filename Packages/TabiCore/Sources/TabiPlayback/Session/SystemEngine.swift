@@ -1,0 +1,433 @@
+import AVFoundation
+import CoreMedia
+import Foundation
+
+/// HLS through AVPlayer, with its pictures taken out and handed to our
+/// renderer. AVPlayer picks bitrates and handles low-latency HLS better than
+/// anything we could write.
+final class SystemEngine: NSObject, PlaybackEngine, AVPlayerItemLegibleOutputPushDelegate, @unchecked Sendable {
+    private let asset: AVURLAsset
+    private let item: AVPlayerItem
+    private let player: AVPlayer
+    private let video: AVPlayerItemVideoOutput
+    private let legible = AVPlayerItemLegibleOutput()
+    private let frames = FrameQueue()
+    private let captions = CaptionStore()
+    private let startAt: TimeInterval
+    private let wantsLive: Bool
+    private let queue = DispatchQueue(label: "tabitv.system-engine", qos: .userInteractive)
+    private let lock = NSLock()
+    private var timer: (any DispatchSourceTimer)?
+    private var observers: [NSKeyValueObservation] = []
+    private var tokens: [any NSObjectProtocol] = []
+
+    // Guarded by `lock`.
+    private var onEvent: (@Sendable (EngineEvent) -> Void)?
+    private var state = PlaybackState.idle
+    private var selection = TrackSelection()
+    private var options: [Int: (AVMediaSelectionGroup, AVMediaSelectionOption)] = [:]
+    private var settings = FrameProcessor.Settings()
+    private var isPaused = false
+    private var isVisible = true
+    private var isStopped = false
+    private var hasPicture = false
+    private var pictureSize = CGSize.zero
+    private var aspect = 0.0
+    private var prefersSubtitles: Bool
+    private var stalls = 0
+    private var waitingSince: TimeInterval?
+    private var playingBlindSince: TimeInterval?
+    private var width = 0, height = 0
+    private var stages: [String] = []
+
+    // Work thread only.
+    private var lastItemTime = CMTime.invalid
+    private var lastFrame: VideoFrame?
+
+    /// How long to wait for AVPlayer to recover before giving up on it.
+    private static let patience: TimeInterval = 60
+    private static let startPatience: TimeInterval = 15
+    /// A picture that has a size but does not arrive never will.
+    private static let picturePatience: TimeInterval = 1.5
+
+    init(request: StreamRequest, isLive: Bool, startAt: TimeInterval = 0, prefersSubtitles: Bool = false) {
+        self.prefersSubtitles = prefersSubtitles
+        var headers = request.headers
+        if headers["User-Agent"] == nil { headers["User-Agent"] = StreamRequest.defaultUserAgent }
+        asset = AVURLAsset(url: request.url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+        item = AVPlayerItem(asset: asset)
+        player = AVPlayer(playerItem: item)
+        // Ten bits keep HDR and cost nothing noticeable for SDR; the system
+        // picks whichever of these fits the stream.
+        video = AVPlayerItemVideoOutput(pixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: [
+                kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+            ],
+            kCVPixelBufferMetalCompatibilityKey as String: true,
+            kCVPixelBufferIOSurfacePropertiesKey as String: [String: Int](),
+        ])
+        self.startAt = startAt
+        wantsLive = isLive
+        super.init()
+        item.add(video)
+        legible.suppressesPlayerRendering = true
+        item.add(legible)
+        legible.setDelegate(self, queue: queue)
+        player.automaticallyWaitsToMinimizeStalling = true
+        player.appliesMediaSelectionCriteriaAutomatically = true
+        player.preventsDisplaySleepDuringVideoPlayback = false
+        player.allowsExternalPlayback = true
+    }
+
+    // MARK: Control
+
+    func start(_ onEvent: @escaping @Sendable (EngineEvent) -> Void) {
+        lock.withLock { self.onEvent = onEvent }
+        setState(.opening)
+        observers = [
+            item.observe(\.status) { [weak self] item, _ in self?.statusChanged(item) },
+            player.observe(\.timeControlStatus) { [weak self] _, _ in
+                guard let self else { return }
+                queue.async { self.updateState() }
+            },
+            item.observe(\.presentationSize) { [weak self] item, _ in self?.sizeChanged(item.presentationSize) },
+        ]
+        let center = NotificationCenter.default
+        tokens = [
+            center.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: nil) { [weak self] _ in
+                self?.setState(.ended)
+            },
+            center.addObserver(forName: AVPlayerItem.failedToPlayToEndTimeNotification, object: item, queue: nil) { [weak self] note in
+                let error = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? any Error
+                self?.fail(error)
+            },
+        ]
+        if startAt > 0 { player.seek(to: CMTime(seconds: startAt, preferredTimescale: 600)) }
+        player.play()
+        let thread = Thread { [weak self] in self?.pictureLoop() }
+        thread.name = "tabitv.system-video"
+        thread.qualityOfService = .userInteractive
+        thread.start()
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + 0.25, repeating: 0.25)
+        timer.setEventHandler { [weak self] in self?.updateState() }
+        self.timer = timer
+        timer.resume()
+    }
+
+    func stop() {
+        lock.withLock { isStopped = true; onEvent = nil }
+        timer?.cancel()
+        observers.forEach { $0.invalidate() }
+        observers = []
+        tokens.forEach(NotificationCenter.default.removeObserver)
+        tokens = []
+        frames.close()
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        asset.cancelLoading()
+    }
+
+    func setPaused(_ paused: Bool) {
+        lock.withLock { isPaused = paused }
+        if paused { player.pause() } else { player.play() }
+        queue.async { self.updateState() }
+    }
+
+    func seek(to time: TimeInterval) {
+        player.seek(to: CMTime(seconds: time, preferredTimescale: 600), toleranceBefore: .zero,
+                    toleranceAfter: CMTime(seconds: 0.5, preferredTimescale: 600))
+        captions.clear()
+    }
+
+    func selectAudio(_ id: Int?) {
+        guard let id, let (group, option) = lock.withLock({ options[id] }) else { return }
+        item.select(option, in: group)
+        lock.withLock { selection.audio = id }
+        announceTracks()
+    }
+
+    func selectSubtitle(_ id: Int?) {
+        captions.clear()
+        if let id, let (group, option) = lock.withLock({ options[id] }) {
+            item.select(option, in: group)
+        } else if let group = lock.withLock({ options.values.first { $0.1.mediaType != .audio }?.0 }) {
+            item.select(nil, in: group)
+        }
+        lock.withLock { selection.subtitle = id }
+        announceTracks()
+    }
+
+    func setDualMono(_: MediaTrack.DualMono) {}
+
+    func setVolume(_ volume: Float, muted: Bool) {
+        player.volume = volume
+        player.isMuted = muted
+    }
+
+    func setSettings(_ settings: FrameProcessor.Settings) { lock.withLock { self.settings = settings } }
+    func setVisible(_ visible: Bool) { lock.withLock { isVisible = visible } }
+    func networkCameBack() {
+        guard lock.withLock({ !isPaused && !isStopped }) else { return }
+        player.play()
+    }
+
+    // MARK: Reading state
+
+    var position: TimeInterval {
+        let time = player.currentTime().seconds
+        return time.isFinite ? time : startAt
+    }
+
+    var duration: TimeInterval? {
+        let time = item.duration
+        return time.isNumeric ? time.seconds : nil
+    }
+
+    var isLive: Bool { item.duration.isIndefinite || (wantsLive && !item.duration.isNumeric) }
+
+    var liveDelay: TimeInterval {
+        guard isLive, let end = item.seekableTimeRanges.last?.timeRangeValue.end.seconds, end.isFinite else { return 0 }
+        // AVPlayer deliberately stays some segments behind the newest one.
+        let offset = item.recommendedTimeOffsetFromLive.seconds
+        return max(0, end - position - (offset.isFinite ? offset : 0))
+    }
+
+    var hasShownPicture: Bool { lock.withLock { hasPicture } }
+
+    private var buffered: TimeInterval {
+        let now = position
+        return item.loadedTimeRanges.map(\.timeRangeValue).filter { $0.start.seconds <= now + 0.5 && $0.end.seconds > now }
+            .map { $0.end.seconds - now }.max() ?? 0
+    }
+
+    var stats: PlaybackStats {
+        let log = item.accessLog()?.events.last
+        return lock.withLock {
+            var s = PlaybackStats()
+            s.engine = "AVPlayer"
+            s.width = width
+            s.height = height
+            s.isHardware = true
+            s.stages = stages
+            s.buffered = buffered
+            s.stalls = stalls
+            s.framesShown = frames.totalFrames
+            s.framesLate = frames.lateFrames
+            s.bitrate = log?.indicatedBitrate ?? 0
+            s.rate = Double(player.rate)
+            return s
+        }
+    }
+
+    // MARK: Pictures
+
+    private func itemTime(_ hostTime: CFTimeInterval) -> TimeInterval? {
+        guard let timebase = item.timebase else { return nil }
+        let host = CMTime(seconds: hostTime, preferredTimescale: 1_000_000_000)
+        let time = CMSyncConvertTime(host, from: CMClockGetHostTimeClock(), to: timebase).seconds
+        return time.isFinite ? time : nil
+    }
+
+    func nextFrame(hostTime: CFTimeInterval, halfRefresh: TimeInterval) -> VideoFrame? {
+        guard let time = itemTime(hostTime) else { return nil }
+        return frames.next(at: time, halfRefresh: halfRefresh) ?? frames.takeFirst()
+    }
+
+    func overlays(hostTime: CFTimeInterval, pictureSize: CGSize) -> (version: Int, items: [Overlay]) {
+        lock.withLock { self.pictureSize = pictureSize }
+        return itemTime(hostTime).map(captions.current(at:)) ?? (0, [])
+    }
+
+    /// Collects pictures a little before they are due, which gives the
+    /// enhancement stages time to work.
+    private func pictureLoop() {
+        let processor = FrameProcessor()
+        var lastTime = -TimeInterval.infinity
+        while true {
+            let (stopped, visible, settings) = lock.withLock { (isStopped, isVisible, self.settings) }
+            if stopped { return }
+            let now = CMClockGetTime(CMClockGetHostTimeClock()).seconds
+            guard visible, let time = itemTime(now) else {
+                Thread.sleep(forTimeInterval: 0.02)
+                continue
+            }
+            frames.dropLate(before: time - 0.3)
+            if time < lastTime - 0.5 {
+                frames.flush()
+                processor.reset()
+                lastItemTime = .invalid
+            }
+            lastTime = time
+            processor.settings = settings
+            var took = false
+            // Ask further ahead first; AVPlayer answers with what it has.
+            for lead in stride(from: 0.0, through: 0.12, by: 0.008) {
+                let wanted = CMTime(seconds: time + lead, preferredTimescale: 90_000)
+                guard video.hasNewPixelBuffer(forItemTime: wanted) else { continue }
+                var shown = CMTime.invalid
+                guard let buffer = video.copyPixelBuffer(forItemTime: wanted, itemTimeForDisplay: &shown), shown.isNumeric else { continue }
+                if lastItemTime.isNumeric, shown <= lastItemTime, shown.seconds > lastItemTime.seconds - 0.5 { continue }
+                take(buffer, at: shown, processor)
+                took = true
+                break
+            }
+            if !took { Thread.sleep(forTimeInterval: 0.003) }
+        }
+    }
+
+    private func take(_ buffer: CVPixelBuffer, at time: CMTime, _ processor: FrameProcessor) {
+        let step = lastItemTime.isNumeric ? time.seconds - lastItemTime.seconds : 1 / 30
+        lastItemTime = time
+        let fields = CVBufferCopyAttachment(buffer, kCVImageBufferFieldCountKey, nil) as? Int ?? 1
+        let detail = CVBufferCopyAttachment(buffer, kCVImageBufferFieldDetailKey, nil) as? String
+        let width = CVPixelBufferGetWidth(buffer), height = CVPixelBufferGetHeight(buffer)
+        let size = item.presentationSize
+        let shape = size.width > 0 && size.height > 0 ? size.width / size.height : Double(width) / Double(height)
+        let frame = VideoFrame(
+            pixelBuffer: buffer, pts: time.seconds, duration: step > 0 && step < 0.2 ? step : 1 / 30,
+            isInterlaced: fields == 2,
+            isTopFieldFirst: detail != String(kCVImageBufferFieldDetailTemporalBottomFirst),
+            displayAspect: shape, color: ColorInfo(pixelBuffer: buffer)
+        )
+        sizeChanged(size)
+        lock.withLock { self.width = width; self.height = height; hasPicture = true }
+        processor.process(frame) { picture in
+            let start = ProcessInfo.processInfo.systemUptime
+            frames.append(picture)
+            processor.noteWaiting(ProcessInfo.processInfo.systemUptime - start)
+        }
+        lock.withLock { stages = processor.activeStages }
+    }
+
+    private func sizeChanged(_ size: CGSize) {
+        guard size.width > 0, size.height > 0 else { return }
+        let new = size.width / size.height
+        let changed = lock.withLock { () -> Bool in
+            guard abs(aspect - new) > 0.001 else { return false }
+            aspect = new
+            return true
+        }
+        if changed { send(.aspect(new)) }
+    }
+
+    // MARK: State
+
+    private func statusChanged(_ item: AVPlayerItem) {
+        switch item.status {
+        case .failed: fail(item.error)
+        case .readyToPlay: Task { await loadTracks() }
+        default: break
+        }
+    }
+
+    private func updateState() {
+        let (paused, picture) = lock.withLock { (isPaused, hasPicture) }
+        let now = ProcessInfo.processInfo.systemUptime
+        switch player.timeControlStatus {
+        case .playing:
+            let blindSince = lock.withLock { () -> TimeInterval? in
+                waitingSince = nil
+                guard !hasPicture, isVisible, aspect > 0 else { return nil }
+                playingBlindSince = playingBlindSince ?? now
+                return playingBlindSince
+            }
+            // Sound without its picture is not playing yet.
+            if blindSince == nil || picture { setState(.playing) }
+            if let blindSince, now - blindSince > Self.picturePatience { setState(.failed(.unsupported)) }
+        case .paused:
+            if paused, item.status == .readyToPlay { setState(.paused) }
+            // A stall under some conditions leaves AVPlayer paused.
+            else if !paused, item.status == .readyToPlay, state != .ended { player.play() }
+        case .waitingToPlayAtSpecifiedRate:
+            let since = lock.withLock { () -> TimeInterval in
+                if waitingSince == nil {
+                    waitingSince = now
+                    if state == .playing { stalls += 1 }
+                }
+                return waitingSince!
+            }
+            // Plenty of data and still no start: the codec is the problem.
+            if !picture, now - since > 2.5, buffered > 4 { return setState(.failed(.unsupported)) }
+            if picture || state != .opening { setState(.buffering(reconnecting: now - since > 5)) }
+            if now - since > (picture ? Self.patience : Self.startPatience) { fail(URLError(.timedOut)) }
+        @unknown default: break
+        }
+    }
+
+    private func fail(_ error: (any Error)?) {
+        let codes = (item.errorLog()?.events ?? []).map(\.errorStatusCode)
+        let reason: StreamError
+        if let status = codes.last(where: { [401, 403, 404, 410].contains($0) }) {
+            reason = StreamError(status: status)
+        } else if let known = error as? URLError {
+            reason = StreamError(known)
+        } else if let error = error as? NSError {
+            let inner = error.userInfo[NSUnderlyingErrorKey] as? NSError
+            if let url = inner, url.domain == NSURLErrorDomain {
+                reason = StreamError(URLError(URLError.Code(rawValue: url.code)))
+            } else if error.domain == NSURLErrorDomain {
+                reason = StreamError(URLError(URLError.Code(rawValue: error.code)))
+            } else {
+                reason = .unsupported
+            }
+        } else {
+            reason = .unsupported
+        }
+        setState(.failed(reason))
+    }
+
+    private func setState(_ new: PlaybackState) {
+        let event = lock.withLock { () -> (@Sendable (EngineEvent) -> Void)? in
+            guard state != new, !isStopped else { return nil }
+            if case .failed = state { return nil }
+            state = new
+            return onEvent
+        }
+        event?(.state(new))
+    }
+
+    private func send(_ event: EngineEvent) { lock.withLock { onEvent }?(event) }
+
+    // MARK: Tracks
+
+    private func loadTracks() async {
+        var tracks: [MediaTrack] = [], options: [Int: (AVMediaSelectionGroup, AVMediaSelectionOption)] = [:]
+        var audio: Int?, subtitle: Int?
+        for (kind, characteristic) in [(MediaTrack.Kind.audio, AVMediaCharacteristic.audible), (.subtitle, .legible)] {
+            guard let group = try? await asset.loadMediaSelectionGroup(for: characteristic) else { continue }
+            let chosen = item.currentMediaSelection.selectedMediaOption(in: group)
+            for option in group.options where !option.hasMediaCharacteristic(.containsOnlyForcedSubtitles) {
+                let id = tracks.count + 1
+                tracks.append(MediaTrack(id: id, kind: kind, language: option.extendedLanguageTag, title: option.displayName,
+                                         codec: "", isDefault: option == group.defaultOption))
+                options[id] = (group, option)
+                if option == chosen { if kind == .audio { audio = id } else { subtitle = id } }
+            }
+        }
+        lock.withLock {
+            self.options = options
+            selection.tracks = tracks
+            selection.audio = audio
+            selection.subtitle = subtitle
+        }
+        if prefersSubtitles, subtitle == nil, let first = tracks.first(where: { $0.kind == .subtitle }) {
+            selectSubtitle(first.id)
+        } else {
+            announceTracks()
+        }
+    }
+
+    private func announceTracks() {
+        let (event, selection) = lock.withLock { (onEvent, self.selection) }
+        event?(.tracks(selection))
+    }
+
+    func legibleOutput(_: AVPlayerItemLegibleOutput, didOutputAttributedStrings strings: [NSAttributedString],
+                       nativeSampleBuffers _: [Any], forItemTime itemTime: CMTime) {
+        let size = lock.withLock { pictureSize }
+        let text = strings.map(\.string).joined(separator: "\n")
+        let overlay = CaptionText.overlay(text, size: size)
+        captions.add(overlay.map { [$0] } ?? [], start: itemTime.seconds, end: .infinity, replaces: true)
+    }
+}
