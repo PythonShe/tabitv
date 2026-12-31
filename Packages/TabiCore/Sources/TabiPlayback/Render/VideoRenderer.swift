@@ -342,7 +342,7 @@ public final class VideoRenderer: NSObject, CAMetalDisplayLinkDelegate, @uncheck
             layer.colorspace = CGColorSpace(name: CGColorSpace.itur_2100_HLG)
         case .pq:
             layer.wantsExtendedDynamicRangeContent = true
-            layer.edrMetadata = .hdr10(minLuminance: 0.005, maxLuminance: 1000, opticalOutputScale: 100)
+            layer.edrMetadata = .hdr10(minLuminance: 0.005, maxLuminance: 1000, opticalOutputScale: 10_000)
             layer.colorspace = CGColorSpace(name: CGColorSpace.itur_2100_PQ)
         }
         CATransaction.commit()
