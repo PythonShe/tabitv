@@ -195,6 +195,64 @@ private func bob(_ woven: [UInt8], keep: Int, width: Int, height: Int) -> [UInt8
         #expect(close(try draw(y: 173, cb: 42, cr: 26, color: .hd, enhance: enhance), SIMD3(0, 1, 0)))
     }
 
+    /// Draws `count` pictures of a luma pattern and returns the last one's
+    /// middle row, in 1023rds.
+    private func row(_ renderer: VideoRenderer, count: Int = 1, enhance: Bool, _ luma: (Int, Int) -> UInt8) throws -> [Int] {
+        let gpu = try #require(GPU.shared), size = 256
+        var buffer: CVPixelBuffer?
+        CVPixelBufferCreate(nil, size, size, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, [
+            kCVPixelBufferIOSurfacePropertiesKey: [String: Int](), kCVPixelBufferMetalCompatibilityKey: true,
+        ] as CFDictionary, &buffer)
+        CVPixelBufferLockBaseAddress(buffer!, [])
+        let base = CVPixelBufferGetBaseAddressOfPlane(buffer!, 0)!.assumingMemoryBound(to: UInt8.self), stride = CVPixelBufferGetBytesPerRowOfPlane(buffer!, 0)
+        for y in 0 ..< size { for x in 0 ..< size { base[y * stride + x] = luma(x, y) } }
+        memset(CVPixelBufferGetBaseAddressOfPlane(buffer!, 1)!, 128, CVPixelBufferGetBytesPerRowOfPlane(buffer!, 1) * size / 2)
+        CVPixelBufferUnlockBaseAddress(buffer!, [])
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgr10a2Unorm, width: size, height: size, mipmapped: false)
+        d.usage = [.renderTarget, .shaderRead]
+        d.storageMode = .shared
+        let target = try #require(gpu.device.makeTexture(descriptor: d))
+        for _ in 0 ..< count {
+            let commands = try #require(gpu.queue.makeCommandBuffer())
+            renderer.draw(VideoFrame(pixelBuffer: buffer!, pts: 0, duration: 1, displayAspect: 1, color: .hd), to: target, enhance: enhance, commands: commands)
+            commands.commit()
+            commands.waitUntilCompleted()
+        }
+        var pixels = [UInt32](repeating: 0, count: size)
+        target.getBytes(&pixels, bytesPerRow: size * 4, from: MTLRegionMake2D(0, size / 2, size, 1), mipmapLevel: 0)
+        return pixels.map { Int($0 >> 10 & 1023) }
+    }
+
+    @Test func whatIsBrighterThanWhiteKeepsItsDetail() throws {
+        let renderer = try #require(VideoRenderer(gpu: GPU.shared))
+        // Left half white, right half snow beyond it.
+        let snow = { (x: Int, _: Int) -> UInt8 in x < 128 ? 235 : 248 }
+        let first = try row(renderer, enhance: false, snow)
+        #expect(first[64] >= 1022 && first[192] >= 1022)
+        let later = try row(renderer, count: 120, enhance: false, snow)
+        #expect(later[192] - later[64] > 15 && later[64] > 975)
+        // Nothing changes for a picture that keeps to the rules.
+        let other = try #require(VideoRenderer(gpu: GPU.shared))
+        #expect(try row(other, count: 120, enhance: false) { _, _ in 235 }[64] >= 1022)
+    }
+
+    @Test func aSoftGradientShowsNoSteps() throws {
+        let renderer = try #require(VideoRenderer(gpu: GPU.shared))
+        // One level of eight bits every 32 pixels.
+        let ramp = { (x: Int, _: Int) -> UInt8 in UInt8(100 + x / 32) }
+        func error(_ row: [Int]) -> Double {
+            (32 ..< 224).map { x in
+                let mean = Double(row[x - 8 ... x + 8].reduce(0, +)) / 17
+                return abs(mean - (100 + (Double(x) - 15.5) / 32 - 16) / 219 * 1023)
+            }.reduce(0, +) / 192
+        }
+        let plain = error(try row(renderer, enhance: false, ramp)), smooth = error(try row(renderer, enhance: true, ramp))
+        #expect(smooth < plain * 0.6, "\(plain) -> \(smooth)")
+        // Real edges and fine texture stay.
+        let edges = try row(renderer, enhance: true) { x, _ in x % 16 < 8 ? 100 : 104 }
+        #expect(edges[132] - edges[124] < -15 || edges[132] - edges[124] > 15)
+    }
+
     /// HDR reaches the layer as it was sent, and the layer is told what it
     /// is; the system does the rest. Anything we changed would show as wrong
     /// brightness on every display.

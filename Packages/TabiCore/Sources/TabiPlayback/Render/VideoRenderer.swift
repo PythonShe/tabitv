@@ -48,6 +48,10 @@ public final class VideoRenderer: NSObject, CAMetalDisplayLinkDelegate, @uncheck
     private var scaler: (any MTLFXSpatialScaler)?
     private var scalerKey: [Int] = []
     private var layerColor: LayerColor?
+    /// Counts what is brighter than white, for the shoulder.
+    private let beyondWhite: any MTLBuffer
+    private var goesBeyondWhite = false
+    private var shoulder: Float = 0
     private var overlayTextures: [(texture: any MTLTexture, rect: CGRect)] = []
     private var overlayVersion = -1
     private var frameIndex: UInt32 = 0
@@ -61,7 +65,8 @@ public final class VideoRenderer: NSObject, CAMetalDisplayLinkDelegate, @uncheck
     }
 
     init?(gpu: GPU?) {
-        guard let gpu, let convert = gpu.computePipeline("convert_color") else { return nil }
+        guard let gpu, let convert = gpu.computePipeline("convert_color"),
+              let beyondWhite = gpu.device.makeBuffer(length: 4, options: .storageModeShared) else { return nil }
         func pipeline(_ fragment: String, blend: Bool) -> (any MTLRenderPipelineState)? {
             let d = MTLRenderPipelineDescriptor()
             d.vertexFunction = gpu.library.makeFunction(name: "quad_vertex")
@@ -81,6 +86,7 @@ public final class VideoRenderer: NSObject, CAMetalDisplayLinkDelegate, @uncheck
               let overlay = pipeline("overlay_fragment", blend: true) else { return nil }
         self.gpu = gpu
         self.convert = convert
+        self.beyondWhite = beyondWhite
         self.present = present
         self.overlay = overlay
         super.init()
@@ -173,6 +179,8 @@ public final class VideoRenderer: NSObject, CAMetalDisplayLinkDelegate, @uncheck
         }
         if clear {
             frame = nil
+            goesBeyondWhite = false
+            shoulder = 0
             overlayTextures = []
             overlayVersion = -1
         }
@@ -210,14 +218,21 @@ public final class VideoRenderer: NSObject, CAMetalDisplayLinkDelegate, @uncheck
         }
         updateLayer(for: frame)
         frameIndex &+= 1
+        watchWhite(pixels: frame.width * frame.height)
 
         if let encoder = commands.makeComputeCommandEncoder() {
             var params = Self.colorParams(frame.color, tenBit: frame.isTenBit, width: frame.width)
+            params.frameIndex = frameIndex
+            if frame.color.transfer == .sdr {
+                params.shoulder = shoulder
+                if enhance { params.deband = (frame.isTenBit ? 0.6 : 1.6) / 255 }
+            }
             encoder.setComputePipelineState(convert)
             encoder.setTexture(planes.luma, index: 0)
             encoder.setTexture(planes.chroma, index: 1)
             encoder.setTexture(picture, index: 2)
             encoder.setBytes(&params, length: MemoryLayout<ColorParams>.stride, index: 0)
+            encoder.setBuffer(beyondWhite, offset: 0, index: 1)
             encoder.dispatchThreads(MTLSize(width: picture.width, height: picture.height, depth: 1),
                                     threadsPerThreadgroup: MTLSize(width: 32, height: 8, depth: 1))
             encoder.endEncoding()
@@ -324,6 +339,17 @@ public final class VideoRenderer: NSObject, CAMetalDisplayLinkDelegate, @uncheck
         return texture
     }
 
+    /// A channel that keeps to the rules is shown as it is. Once one goes
+    /// beyond white, its brightest parts make room, slowly enough that nobody
+    /// sees it happen, and stay so.
+    private func watchWhite(pixels: Int) {
+        let count = beyondWhite.contents().assumingMemoryBound(to: UInt32.self)
+        // The shader looks at one pixel in 64.
+        if Int(count.pointee) * 64 > pixels / 1000 { goesBeyondWhite = true }
+        count.pointee = 0
+        if goesBeyondWhite { shoulder = min(1, shoulder + 1 / 90) }
+    }
+
     private struct LayerColor: Equatable {
         var transfer: ColorInfo.Transfer
         var wideGamut: Bool
@@ -376,7 +402,10 @@ public final class VideoRenderer: NSObject, CAMetalDisplayLinkDelegate, @uncheck
     struct ColorParams {
         var toRGB: simd_float4x4
         var chromaOffset: SIMD2<Float>
-        var padding = SIMD2<Float>()
+        var deband: Float = 0
+        var shoulder: Float = 0
+        var frameIndex: UInt32 = 0
+        var padding: UInt32 = 0
     }
 
     private struct PresentParams {

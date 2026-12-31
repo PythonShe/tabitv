@@ -159,6 +159,9 @@ kernel void deinterlace(texture2d<float, access::read> previous [[texture(0)]],
 struct ColorParams {
     float4x4 toRGB;       // Y'CbCr with offset removed in column 3
     float2 chromaOffset;  // moves chroma from its broadcast position to the pixel centre
+    float deband;         // the largest step taken for a band, 0 to leave them
+    float shoulder;       // 0 cuts off what is brighter than white, 1 fits it in
+    uint frameIndex;
 };
 
 struct VertexOut {
@@ -177,15 +180,62 @@ vertex VertexOut quad_vertex(uint id [[vertex_id]], constant float4 &rect [[buff
 
 constexpr sampler smooth_sampler(filter::linear, address::clamp_to_edge);
 
+static inline float noise(uint2 g, uint k) {
+    uint n = g.x * 1973u + g.y * 9277u + k * 26699u;
+    n = (n << 13) ^ n;
+    return float((n * (n * n * 15731u + 789221u) + 1376312589u) & 0xffffffu) / 16777216.0;
+}
+
+/// Eight bits and a coder turn a soft gradient into bands. Where the points
+/// of a ring around a pixel all lie within a step of it, their mean is closer
+/// to the gradient than the pixel. The rings differ from pixel to pixel, so
+/// that no pattern of their own shows.
+template <typename T, typename S>
+static inline T without_bands(texture2d<float, access::sample> t, S pick, T c, float2 uv, float2 pixel, uint2 g, constant ColorParams &p) {
+    for (uint i = 1; i <= 3; i++) {
+        float radius = noise(g, i + p.frameIndex * 7) * 12.0 * i;
+        float angle = noise(g, i + 50 + p.frameIndex * 7) * M_PI_F * 0.5;
+        float2 a = radius * float2(cos(angle), sin(angle)), b = float2(-a.y, a.x);
+        T s0 = pick(t.sample(smooth_sampler, uv + a * pixel)), s1 = pick(t.sample(smooth_sampler, uv - a * pixel));
+        T s2 = pick(t.sample(smooth_sampler, uv + b * pixel)), s3 = pick(t.sample(smooth_sampler, uv - b * pixel));
+        T mean = (s0 + s1 + s2 + s3) * 0.25;
+        T spread = max(max(abs(s0 - c), abs(s1 - c)), max(abs(s2 - c), abs(s3 - c)));
+        float limit = p.deband / i;
+        c = select(c, mean, spread < limit * 1.5 && abs(mean - c) < limit);
+    }
+    return c;
+}
+
+/// Broadcasts go 9 percent beyond white. The whole range fits below white
+/// again by bending its top; the colour keeps its hue.
+static inline float3 with_shoulder(float3 rgb, float amount) {
+    const float knee = 0.9, top = 1.09, slope = (top - knee) / (1 - knee);
+    float peak = max(rgb.r, max(rgb.g, rgb.b));
+    if (peak <= knee) return rgb;
+    float t = min((peak - knee) / (top - knee), 1.0);
+    float bent = knee + (1 - knee) * t * slope / (1 + (slope - 1) * t);
+    return rgb * mix(1.0, bent / peak, amount);
+}
+
 kernel void convert_color(texture2d<float, access::sample> luma [[texture(0)]],
                           texture2d<float, access::sample> chroma [[texture(1)]],
                           texture2d<float, access::write> output [[texture(2)]],
                           constant ColorParams &p [[buffer(0)]],
+                          device atomic_uint &beyondWhite [[buffer(1)]],
                           uint2 g [[thread_position_in_grid]]) {
-    float2 uv = (float2(g) + 0.5) / float2(output.get_width(), output.get_height());
+    float2 pixel = 1 / float2(output.get_width(), output.get_height());
+    float2 uv = (float2(g) + 0.5) * pixel;
     float y = luma.sample(smooth_sampler, uv).r;
     float2 c = chroma.sample(smooth_sampler, uv + p.chromaOffset).rg;
+    // The clearest of a few pixels is enough to know whether a stream does it.
+    if ((g.x & 7) == 0 && (g.y & 7) == 0 && (p.toRGB * float4(y, 128.0 / 255, 128.0 / 255, 1)).g > 1.02)
+        atomic_fetch_add_explicit(&beyondWhite, 1, memory_order_relaxed);
+    if (p.deband > 0) {
+        y = without_bands(luma, [](float4 s) { return s.r; }, y, uv, pixel, g, p);
+        c = without_bands(chroma, [](float4 s) { return s.rg; }, c, uv + p.chromaOffset, pixel, g, p);
+    }
     float3 rgb = (p.toRGB * float4(y, c, 1)).rgb;
+    if (p.shoulder > 0) rgb = with_shoulder(rgb, p.shoulder);
     output.write(float4(saturate(rgb), 1), g);
 }
 
@@ -238,8 +288,7 @@ fragment float4 present_fragment(VertexOut in [[stage_in]],
         // Ringing around captions is worse than a slightly softer edge.
         if (all(scale >= 1.0)) rgb = mix(rgb, clamp(rgb, low, high), 0.7);
     }
-    // A pinch of noise hides the bands that 8-bit skies show on a 10-bit
-    // display.
+    // A pinch of noise hides the rounding to the ten bits of the layer.
     float2 seed = in.position.xy + float(p.frameIndex % 64) * 5.588238;
     float n = fract(52.9829189 * fract(dot(seed, float2(0.06711056, 0.00583715))));
     rgb += (n - 0.5) * p.ditherAmount;
