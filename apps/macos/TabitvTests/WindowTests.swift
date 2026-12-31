@@ -1,8 +1,14 @@
 import AppKit
 import Network
+import NowPlaying
 import Testing
 @testable import TabiCatalog
 @testable import TabiPlayback
+
+private extension MediaPlaybackSnapshot {
+    /// The state cannot be read back, only compared.
+    func isLike(_ state: PlaybackState) -> Bool { String(describing: self).contains(String(describing: state)) }
+}
 
 @MainActor @Suite(.serialized) struct WindowTests {
     @Test func anEmptyAppAsksForASourceAndFillsUp() async throws {
@@ -127,6 +133,22 @@ import Testing
         #expect(!badge.accessibilityPerformPress() && target.count == 0)
         badge.isAtEdge = false
         #expect(badge.accessibilityPerformPress() && target.count == 1)
+    }
+
+    @Test func theSystemKnowsWhatIsOn() async throws {
+        let stand = try await Stand(Stand.playlist), session = stand.session
+        let system = SystemPlayer(session: session), channel = session.channels[0]
+        #expect(system.item.content == nil)
+        session.play(channel, at: .now)
+        #expect(await stand.wait { session.state == .playing && system.item.playbackSnapshot?.isLike(.playing()) == true })
+        let content = try #require(system.item.content as? GenericContent)
+        #expect(content.title == (session.programme?.title ?? channel.name))
+        #expect((content.artwork == nil) == (channel.logo == nil))
+        let commands = system.item.commands.count
+        session.setPaused(true)
+        #expect(await stand.wait { system.item.playbackSnapshot?.isLike(.paused) == true })
+        #expect(system.item.commands.count == commands)
+        await stand.close()
     }
 
     @Test func nothingLeadsNowhereInAnEmptyApp() async throws {

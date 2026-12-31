@@ -6,7 +6,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var session: Session?
     private var main: MainWindowController?
     private var settings: SettingsWindowController?
-    private var nowPlaying: NowPlaying?
+    private var systemPlayer: SystemPlayer?
     let audioMenu = NSMenu(), subtitleMenu = NSMenu()
     private var pending: [URL] = []
 
@@ -35,7 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.session = session
             main = controller
             controller.onClose = { NSApp.terminate(nil) }
-            nowPlaying = NowPlaying(session: session)
+            systemPlayer = SystemPlayer(session: session)
             controller.showWindow(nil)
             NSApp.activate()
             await session.load()
