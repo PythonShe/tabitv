@@ -236,13 +236,18 @@ final class Session {
         channelLoad?.cancel()
         channelLoad = Task {
             let list = (try? await catalog.channels(in: selection)) ?? []
+            let isNew = await Self.differ(list, channels)
             guard !Task.isCancelled else { return }
-            channels = list
+            // Keeping the old array tells the views at no cost that nothing
+            // in it changed.
+            if isNew { channels = list }
             hasLoadedChannels = true
             if let current = now?.channel, let fresh = list.first(where: { $0.id == current.id }), case .channel = now { now = .channel(fresh) }
             send(.channels)
         }
     }
+
+    @concurrent private static func differ(_ a: [Channel], _ b: [Channel]) async -> Bool { a != b }
 
     // MARK: Watching
 

@@ -80,7 +80,12 @@ final class GuideGridView: NSView {
 
     // MARK: Content
 
+    /// As given, to see quickly whether anything changed.
+    private var shown: [Channel] = []
+
     func show(_ channels: [Channel]) {
+        guard channels != shown else { return }
+        shown = channels
         // Without a guide there is nothing to draw.
         let next = channels.filter(\.hasGuide)
         guard next != self.channels else { return }

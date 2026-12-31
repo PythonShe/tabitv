@@ -50,10 +50,20 @@ final class Artwork {
         guard let (data, response) = try? await session.data(from: url), let status = (response as? HTTPURLResponse)?.statusCode, status < 500 else { return .unreachable }
         guard status == 200, data.count < 20 << 20, let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else { return .broken }
         // Decoded here and small, so the main thread only places it.
-        return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
             kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: pixels,
             kCGImageSourceShouldCacheImmediately: true, kCGImageSourceCreateThumbnailWithTransform: true,
-        ] as CFDictionary).map(Answer.image) ?? .broken
+        ] as CFDictionary) else { return .broken }
+        return .image(displayReady(image) ?? image)
+    }
+
+    /// In the layout the window server takes as it is. Anything else, and
+    /// PNGs are always something else, is converted on the main thread.
+    private nonisolated static func displayReady(_ image: CGImage) -> CGImage? {
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return nil }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        return context.makeImage()
     }
 }
 

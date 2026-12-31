@@ -14,11 +14,31 @@ final class ChannelListViewController: NSViewController, NSTableViewDataSource, 
         var channel: Channel? { if case .channel(let c) = self { c } else { nil } }
     }
 
+    /// The list stays the session's own array: a copy of 50,000 rows for each
+    /// refresh would hold up the main thread.
+    private enum Rows: RandomAccessCollection {
+        case channels([Channel])
+        case results([Row])
+
+        var startIndex: Int { 0 }
+        var endIndex: Int { switch self { case .channels(let list): list.count; case .results(let list): list.count } }
+        subscript(index: Int) -> Row { switch self { case .channels(let list): .channel(list[index]); case .results(let list): list[index] } }
+
+        func index(of channel: Int64) -> Int? {
+            switch self {
+            case .channels(let list): list.firstIndex { $0.id == channel }
+            case .results(let list): list.firstIndex { $0.channel?.id == channel }
+            }
+        }
+
+        func isSame(as list: [Channel]) -> Bool { if case .channels(let shown) = self { shown == list } else { false } }
+    }
+
     private let session: Session
     private let table = KeyTableView()
     private let scroll = NSScrollView()
     private let empty = NSTextField(labelWithString: "")
-    private var rows: [Row] = []
+    private var rows = Rows.channels([])
     private var programmes: [Int64: Programme] = [:]
     private var fetch: Task<Void, Never>?
     private var search: Task<Void, Never>?
@@ -109,7 +129,11 @@ final class ChannelListViewController: NSViewController, NSTableViewDataSource, 
         let origin = scroll.contentView.bounds.origin
         shownQuery = ""
         shownSelection = session.selection
-        rows = session.channels.map(Row.channel)
+        if isSame, rows.isSame(as: session.channels) {
+            updateEmpty()
+            return fetchProgrammes(all: true)
+        }
+        rows = .channels(session.channels)
         table.reloadData()
         if isSame { table.scroll(origin) } else { scrollToTop() }
         updateEmpty()
@@ -134,7 +158,7 @@ final class ChannelListViewController: NSViewController, NSTableViewDataSource, 
 
     private func selectCurrent(scroll: Bool) {
         let id = session.now?.channel?.id
-        let index = id.flatMap { id in rows.firstIndex { $0.channel?.id == id } }
+        let index = id.flatMap(rows.index(of:))
         isSelectingInCode = true
         if let index {
             if table.selectedRow != index { table.selectRowIndexes([index], byExtendingSelection: false) }
@@ -149,11 +173,21 @@ final class ChannelListViewController: NSViewController, NSTableViewDataSource, 
             guard let favorites = try? await session.catalog.channels(in: .favorites) else { return }
             let ids = Set(favorites.map(\.id))
             var changed = IndexSet()
-            for (index, row) in rows.enumerated() {
-                guard case .channel(var channel) = row, channel.isFavorite != ids.contains(channel.id) else { continue }
-                channel.isFavorite.toggle()
-                rows[index] = .channel(channel)
-                changed.insert(index)
+            switch rows {
+            case .channels(var list):
+                for index in list.indices where list[index].isFavorite != ids.contains(list[index].id) {
+                    list[index].isFavorite.toggle()
+                    changed.insert(index)
+                }
+                rows = .channels(list)
+            case .results(var list):
+                for (index, row) in list.enumerated() {
+                    guard case .channel(var channel) = row, channel.isFavorite != ids.contains(channel.id) else { continue }
+                    channel.isFavorite.toggle()
+                    list[index] = .channel(channel)
+                    changed.insert(index)
+                }
+                rows = .results(list)
             }
             table.reloadData(forRowIndexes: changed, columnIndexes: [0])
         }
@@ -201,7 +235,7 @@ final class ChannelListViewController: NSViewController, NSTableViewDataSource, 
             add(String(localized: "Programs"), results.broadcasts.map(Row.broadcast))
             add(String(localized: "Movies"), results.movies.map(Row.movie))
             add(String(localized: "Series"), results.series.map(Row.series))
-            self.rows = rows
+            self.rows = .results(rows)
             shownQuery = query
             isSelectingInCode = true
             table.reloadData()
