@@ -1,0 +1,255 @@
+import AppKit
+import TabiPlayback
+
+/// The picture with everything drawn over it. There is one for the life of
+/// the window; layouts move and resize it.
+final class VideoView: NSView {
+    private let session: Session
+    let controls: ControlBar
+    private let picture: CALayer
+    private let banner = ChannelBanner()
+    private let status: StatusView
+    private let numberLabel = NSTextField(labelWithString: "")
+    private let shade = CAGradientLayer()
+    private var hideTimer: Timer?
+    private var tracking: NSTrackingArea?
+    private var digits = ""
+    private var digitTimer: Timer?
+    private var swipe: CGFloat = 0
+    private var feedLayer: CALayer?
+
+    /// The controls came or went; the window's title bar goes with them.
+    var onControls: ((Bool) -> Void)?
+    var onClickInTile: (() -> Void)?
+    private(set) var showsControls = false
+
+    /// As a tile next to the guide only the picture shows.
+    var isTile = false {
+        didSet {
+            guard isTile != oldValue else { return }
+            layer?.cornerRadius = isTile ? 10 : 0
+            shadow = isTile ? { let s = NSShadow(); s.shadowBlurRadius = 16; s.shadowColor = .black.withAlphaComponent(0.4); return s }() : nil
+            if isTile { setControls(false) }
+            banner.isHidden = isTile
+            needsLayout = true
+        }
+    }
+
+    init(session: Session) {
+        self.session = session
+        controls = ControlBar(session: session)
+        picture = session.player.renderer.layer
+        status = StatusView(session: session)
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.backgroundColor = .black
+        layer?.masksToBounds = true
+        layer?.addSublayer(picture)
+        shade.colors = [NSColor.clear.cgColor, NSColor.black.withAlphaComponent(0.55).cgColor]
+        shade.opacity = 0
+        layer?.addSublayer(shade)
+        // The controls sit on a picture, whatever the system appearance.
+        appearance = NSAppearance(named: .darkAqua)
+
+        numberLabel.font = .monospacedDigitSystemFont(ofSize: 34, weight: .semibold)
+        numberLabel.textColor = .white
+        numberLabel.alignment = .right
+        numberLabel.shadow = { let s = NSShadow(); s.shadowBlurRadius = 6; s.shadowColor = .black; return s }()
+        for view in [status, banner, numberLabel, controls] as [NSView] { addSubview(view) }
+        controls.alphaValue = 0
+        controls.isHidden = true
+        controls.onInteraction = { [weak self] in self?.pointerMoved() }
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel(String(localized: "Video"))
+
+        session.observe(self) { [weak self] event in self?.handle(event) }
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(accessibilityChanged), name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    // MARK: Layout
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let aspect = session.player.aspect
+        var size = CGSize(width: bounds.width, height: bounds.width / aspect)
+        if size.height > bounds.height { size = CGSize(width: bounds.height * aspect, height: bounds.height) }
+        let scale = window?.backingScaleFactor ?? 2
+        // Whole pixels, or the picture would be resampled once more.
+        size = CGSize(width: (size.width * scale).rounded() / scale, height: (size.height * scale).rounded() / scale)
+        let origin = CGPoint(x: ((bounds.width - size.width) / 2 * scale).rounded() / scale, y: ((bounds.height - size.height) / 2 * scale).rounded() / scale)
+        picture.frame = CGRect(origin: origin, size: size)
+        picture.contentsScale = scale
+        feedLayer?.frame = picture.frame
+        shade.frame = CGRect(x: 0, y: 0, width: bounds.width, height: min(180, bounds.height))
+        shade.startPoint = CGPoint(x: 0.5, y: 1)
+        shade.endPoint = CGPoint(x: 0.5, y: 0)
+        CATransaction.commit()
+        let pixels = CGSize(width: size.width * scale, height: size.height * scale)
+        session.player.renderer.setDrawableSize(pixels)
+        session.player.setPictureHeight(Int(pixels.height))
+
+        let width = min(720, bounds.width - 32)
+        controls.frame = CGRect(x: ((bounds.width - width) / 2).rounded(), y: 16, width: max(0, width), height: ControlBar.height)
+        let top = bounds.height - safeAreaInsets.top
+        banner.frame = CGRect(x: 20, y: top - 92, width: min(400, bounds.width - 40), height: 72)
+        numberLabel.frame = CGRect(x: bounds.width - 220, y: top - 64, width: 200, height: 44)
+        status.frame = bounds
+    }
+
+    /// The layer Picture in Picture starts from and returns to.
+    func showFeed(_ next: CALayer?) {
+        feedLayer?.removeFromSuperlayer()
+        feedLayer = next
+        next.map { layer?.insertSublayer($0, above: picture) }
+        needsLayout = true
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        needsLayout = true
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { session.player.renderer.start() } else { session.player.renderer.stop() }
+    }
+
+    // MARK: Events
+
+    private func handle(_ event: Session.Event) {
+        switch event {
+        case .now:
+            controls.update()
+            status.update()
+            if let now = session.now, !isTile { banner.show(now, programme: session.programme) } else { banner.hide(after: 0) }
+        case .programme:
+            controls.update()
+            if let now = session.now { banner.refresh(now, programme: session.programme) }
+        case .state:
+            controls.update()
+            status.update()
+            if session.player.state == .playing { banner.hide(after: 2.5) }
+            if session.player.state == .paused { setControls(true) } else { scheduleHide() }
+        case .tracks, .volume, .sources: controls.update()
+        case .aspect: needsLayout = true
+        case .minute: controls.update()
+        default: break
+        }
+    }
+
+    @objc private func accessibilityChanged() { if NSWorkspace.shared.isVoiceOverEnabled { setControls(true) } }
+
+    // MARK: Controls
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        tracking.map(removeTrackingArea)
+        let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseMoved(with event: NSEvent) { pointerMoved() }
+    override func mouseEntered(with event: NSEvent) { pointerMoved() }
+    override func mouseExited(with event: NSEvent) { if !mustStay { setControls(false) } }
+
+    func pointerMoved() {
+        guard !isTile, session.now != nil else { return }
+        setControls(true)
+        scheduleHide()
+    }
+
+    private var mustStay: Bool {
+        session.player.state == .paused || controls.isBusy || NSWorkspace.shared.isVoiceOverEnabled
+    }
+
+    private func scheduleHide() {
+        hideTimer?.invalidate()
+        guard showsControls else { return }
+        hideTimer = .scheduledTimer(withTimeInterval: 2.5, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let point = self.convert(self.window?.mouseLocationOutsideOfEventStream ?? .zero, from: nil)
+                if self.mustStay || self.controls.frame.contains(point) { return self.scheduleHide() }
+                self.setControls(false)
+                if self.bounds.contains(point), self.window?.isKeyWindow == true { NSCursor.setHiddenUntilMouseMoves(true) }
+            }
+        }
+    }
+
+    private func setControls(_ visible: Bool) {
+        let visible = visible && !isTile && session.now != nil
+        guard visible != showsControls else { return }
+        showsControls = visible
+        if visible { controls.isHidden = false; controls.update() }
+        controls.setTicking(visible)
+        let time = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : visible ? 0.15 : 0.25
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = time
+            controls.animator().alphaValue = visible ? 1 : 0
+        } completionHandler: { [weak self] in
+            // Invisible glass still costs the compositor.
+            MainActor.assumeIsolated { if let self, !self.showsControls { self.controls.isHidden = true } }
+        }
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(time)
+        shade.opacity = visible ? 1 : 0
+        CATransaction.commit()
+        onControls?(visible)
+    }
+
+    // MARK: Mouse and gestures
+
+    override func mouseDown(with event: NSEvent) {
+        if isTile { return }
+        window?.makeFirstResponder(nextResponder)
+        if event.clickCount == 2 { window?.toggleFullScreen(nil) } else if !showsControls { pointerMoved() }
+    }
+
+    override func mouseUp(with event: NSEvent) { if isTile { onClickInTile?() } }
+    override var mouseDownCanMoveWindow: Bool { !isTile }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { isTile }
+
+    override func magnify(with event: NSEvent) {
+        guard !isTile, let window else { return }
+        let isFull = window.styleMask.contains(.fullScreen)
+        if event.phase == .ended || event.phase == .changed {
+            if !isFull, event.magnification > 0.15 { window.toggleFullScreen(nil) }
+            if isFull, event.magnification < -0.15 { window.toggleFullScreen(nil) }
+        }
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        guard !isTile, session.canSeek, event.phase != [] else { return super.scrollWheel(with: event) }
+        if event.phase == .began { swipe = 0 }
+        if abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) { swipe += event.scrollingDeltaX }
+        if event.phase == .ended, abs(swipe) > 20 { session.skip((-Double(swipe) / 6).rounded()) }
+    }
+
+    // MARK: Number entry
+
+    func enter(digit: Int) {
+        digits = String((digits + "\(digit)").suffix(5))
+        numberLabel.stringValue = digits
+        digitTimer?.invalidate()
+        digitTimer = .scheduledTimer(withTimeInterval: 1.5, repeats: false) { [weak self] _ in MainActor.assumeIsolated { _ = self?.commitNumber() } }
+    }
+
+    func commitNumber() -> Bool {
+        guard let number = Int(digits) else { return false }
+        cancelNumber()
+        if let channel = session.channel(number: number) { session.play(channel, at: .now) } else { NSSound.beep() }
+        return true
+    }
+
+    @discardableResult
+    func cancelNumber() -> Bool {
+        defer { digits = ""; numberLabel.stringValue = ""; digitTimer?.invalidate() }
+        return !digits.isEmpty
+    }
+}

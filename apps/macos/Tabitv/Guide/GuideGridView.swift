@@ -1,0 +1,334 @@
+import AppKit
+import TabiCatalog
+
+/// Two weeks of programmes for thousands of channels in one scrolling plane.
+///
+/// Only what is near the screen exists: layers are recycled, their text comes
+/// rendered from `GuideTextCache`, and programmes load in blocks of a day.
+final class GuideGridView: NSView {
+    struct Spot: Hashable { var column: Int; var start: Date }
+
+    private struct Block: Hashable { var channel: Int64; var day: Int }
+
+    private final class Cell {
+        let layer = CALayer(), strip = CALayer(), text = CALayer()
+        var programme: Programme?
+        var frame = CGRect.zero
+        var key: GuideTextCache.Key?
+        var work: Operation?
+        var textHeight: CGFloat = 0
+
+        init() {
+            for l in [layer, strip, text] { l.actions = ["position": NSNull(), "bounds": NSNull(), "contents": NSNull(), "backgroundColor": NSNull(), "opacity": NSNull(), "hidden": NSNull(), "borderWidth": NSNull(), "borderColor": NSNull()] }
+            layer.masksToBounds = true
+            layer.cornerRadius = 4
+            layer.addSublayer(strip)
+            layer.addSublayer(text)
+            text.contentsGravity = .topLeft
+        }
+    }
+
+    static let days = -7 ... 8
+
+    private let session: Session
+    private let cache = GuideTextCache()
+    private(set) var channels: [Channel] = []
+    private(set) var origin = GuideStyle.dayStart(.now).addingTimeInterval(Double(days.lowerBound) * 86400)
+    var hourHeight: CGFloat = 180 { didSet { if hourHeight != oldValue { rebuild() } } }
+    private var blocks: [Block: [Programme]] = [:]
+    private var loading: Set<Block> = []
+    private var load: Task<Void, Never>?
+    private var cells: [Spot: Cell] = [:]
+    private var spare: [Cell] = []
+    private let nowLine = CALayer()
+    private(set) var selected: Spot?
+    var onOpen: ((Spot, Programme, Channel, CGRect) -> Void)?
+    var onPlay: ((Programme, Channel) -> Void)?
+
+    init(session: Session) {
+        self.session = session
+        super.init(frame: .zero)
+        wantsLayer = true
+        nowLine.backgroundColor = NSColor.systemRed.cgColor
+        nowLine.zPosition = 10
+        nowLine.actions = ["position": NSNull(), "bounds": NSNull()]
+        layer?.addSublayer(nowLine)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.grid)
+        setAccessibilityLabel(String(localized: "Guide"))
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+    override var isFlipped: Bool { true }
+    override var acceptsFirstResponder: Bool { true }
+    override var focusRingMaskBounds: NSRect { .zero }
+    override var isOpaque: Bool { false }
+
+    // MARK: Geometry
+
+    func y(_ date: Date) -> CGFloat { (date.timeIntervalSince(origin) / 3600 * hourHeight).rounded() }
+    func date(_ y: CGFloat) -> Date { origin.addingTimeInterval(Double(y / hourHeight) * 3600) }
+
+    private func frame(_ programme: Programme, _ column: Int) -> CGRect {
+        let top = y(programme.start), bottom = y(programme.stop)
+        return CGRect(x: CGFloat(column) * GuideStyle.columnWidth + 1, y: top + 1, width: GuideStyle.columnWidth - 2, height: max(3, bottom - top - 2))
+    }
+
+    private func resize() {
+        setFrameSize(CGSize(width: max(CGFloat(channels.count) * GuideStyle.columnWidth, 1), height: CGFloat(Self.days.count) * 24 * hourHeight))
+    }
+
+    // MARK: Content
+
+    func show(_ channels: [Channel]) {
+        // Without a guide there is nothing to draw.
+        self.channels = channels.filter(\.hasGuide)
+        selected = nil
+        rebuild()
+    }
+
+    /// The guide itself is new.
+    func forget() {
+        blocks = [:]
+        loading = []
+        load?.cancel()
+        rebuild()
+    }
+
+    /// Past midnight the two weeks move on.
+    func updateNow() {
+        let start = GuideStyle.dayStart(.now).addingTimeInterval(Double(Self.days.lowerBound) * 86400)
+        if start != origin {
+            let time = date(visibleRect.minY)
+            origin = start
+            forget()
+            scroll(CGPoint(x: visibleRect.minX, y: y(time)))
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        nowLine.frame = CGRect(x: 0, y: y(.now) - 1, width: bounds.width, height: 2)
+        for cell in cells.values { paint(cell) }
+        CATransaction.commit()
+    }
+
+    private func rebuild() {
+        resize()
+        for cell in cells.values { recycle(cell) }
+        cells = [:]
+        updateNow()
+        update()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        rebuild()
+    }
+
+    private func recycle(_ cell: Cell) {
+        cell.work?.cancel()
+        cell.work = nil
+        cell.key = nil
+        cell.programme = nil
+        cell.text.contents = nil
+        cell.layer.isHidden = true
+        spare.append(cell)
+    }
+
+    /// Brings the layers in line with what is on screen. Runs on every
+    /// scroll step, so it touches only what changed.
+    func update() {
+        let visible = visibleRect
+        guard !channels.isEmpty, visible.height > 0 else { return }
+        let area = visible.insetBy(dx: -GuideStyle.columnWidth, dy: -visible.height * 0.5)
+        let columns = max(0, Int(area.minX / GuideStyle.columnWidth)) ..< min(channels.count, Int(area.maxX / GuideStyle.columnWidth) + 1)
+        let from = date(max(0, area.minY)), to = date(min(bounds.height, area.maxY))
+        let days = dayIndex(from) ... dayIndex(to)
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for (spot, cell) in cells where !cell.frame.intersects(area) {
+            recycle(cell)
+            cells[spot] = nil
+        }
+        var missing: [Block] = []
+        for column in columns {
+            for day in days {
+                let block = Block(channel: channels[column].id, day: day)
+                guard let programmes = blocks[block] else {
+                    if !loading.contains(block) { missing.append(block) }
+                    continue
+                }
+                for programme in programmes where programme.stop > from && programme.start < to {
+                    let spot = Spot(column: column, start: programme.start)
+                    if cells[spot] == nil { cells[spot] = make(programme, column) }
+                }
+            }
+        }
+        for cell in cells.values { stick(cell, to: visible.minY) }
+        CATransaction.commit()
+        if !missing.isEmpty { fetch(missing) }
+    }
+
+    private func dayIndex(_ date: Date) -> Int { Int((date.timeIntervalSince(origin) / 86400).rounded(.down)) }
+
+    private func fetch(_ wanted: [Block]) {
+        loading.formUnion(wanted)
+        let origin = origin
+        // One query per day; a day of twenty channels takes a millisecond.
+        let byDay = Dictionary(grouping: wanted, by: \.day)
+        let previous = load
+        load = Task {
+            await previous?.value
+            for (day, blocks) in byDay {
+                guard !Task.isCancelled else { return }
+                let from = origin.addingTimeInterval(Double(day) * 86400), to = from.addingTimeInterval(86400)
+                let found = (try? await session.catalog.programmes(blocks.map(\.channel), from: from, to: to)) ?? [:]
+                guard !Task.isCancelled, origin == self.origin else { return }
+                for block in blocks {
+                    // What began the day before belongs to that block.
+                    self.blocks[block] = (found[block.channel] ?? []).filter { $0.start >= from || day == 0 }
+                    loading.remove(block)
+                }
+            }
+            // Far more than fits on screen, and still bounded.
+            if self.blocks.count > 6000 { self.blocks = self.blocks.filter { abs(dayIndex(date(visibleRect.midY)) - $0.key.day) <= 1 } }
+            update()
+        }
+    }
+
+    private func make(_ programme: Programme, _ column: Int) -> Cell {
+        let cell = spare.popLast() ?? { let c = Cell(); layer?.addSublayer(c.layer); return c }()
+        cell.programme = programme
+        cell.frame = frame(programme, column)
+        cell.layer.isHidden = false
+        cell.layer.frame = cell.frame
+        cell.strip.frame = CGRect(x: 0, y: 0, width: 3, height: cell.frame.height)
+        let scale = window?.backingScaleFactor ?? 2
+        let height = min(cell.frame.height - 4, 240)
+        cell.textHeight = height
+        paint(cell)
+        guard height >= 11 else { return cell }
+        let isDark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        let key = GuideTextCache.Key(channel: channels[column].id, start: programme.start, title: programme.title, width: Int(cell.frame.width - 12), height: Int(height), isDark: isDark, scale: Int(scale))
+        cell.key = key
+        cell.text.contentsScale = scale
+        if let image = cache.cached(key) { cell.text.contents = image } else {
+            cell.work = cache.render(key, programme) { [weak cell] image in if let cell, cell.key == key { cell.text.contents = image } }
+        }
+        return cell
+    }
+
+    private func paint(_ cell: Cell) {
+        guard let programme = cell.programme else { return }
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let column = Int(cell.frame.midX / GuideStyle.columnWidth)
+            let isDark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            let color = GuideStyle.color(programme.genre)
+            cell.layer.backgroundColor = (color?.withAlphaComponent(isDark ? 0.2 : 0.16) ?? NSColor.quaternarySystemFill).cgColor
+            cell.strip.backgroundColor = (color ?? .tertiaryLabelColor).cgColor
+            let isPast = programme.stop <= .now
+            let keeps = channels.indices.contains(column) && channels[column].catchupDays > 0
+            cell.layer.opacity = isPast && !keeps ? 0.55 : 1
+            let isSelected = selected == Spot(column: column, start: programme.start)
+            cell.layer.borderWidth = isSelected ? 2 : 0
+            cell.layer.borderColor = NSColor.controlAccentColor.cgColor
+        }
+    }
+
+    /// The title of a long programme stays readable while it scrolls off.
+    private func stick(_ cell: Cell, to top: CGFloat) {
+        let room = max(0, cell.frame.height - 4 - min(cell.textHeight, 34))
+        let offset = min(max(0, top - cell.frame.minY), room)
+        let frame = CGRect(x: 8, y: 2 + offset, width: cell.frame.width - 12, height: cell.textHeight)
+        if cell.text.frame != frame { cell.text.frame = frame }
+    }
+
+    // MARK: Choosing
+
+    private func hit(_ point: CGPoint) -> (Spot, Cell)? { cells.first { $0.value.frame.contains(point) }.map { ($0.key, $0.value) } }
+
+    override func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        guard let (spot, cell) = hit(convert(event.locationInWindow, from: nil)), let programme = cell.programme else { return }
+        select(spot)
+        if event.clickCount == 2 { onPlay?(programme, channels[spot.column]) } else if event.clickCount == 1 { onOpen?(spot, programme, channels[spot.column], cell.frame) }
+    }
+
+    private func select(_ spot: Spot?) {
+        let old = selected
+        selected = spot
+        for s in [old, spot].compactMap(\.self) { cells[s].map(paint) }
+        if let spot, let cell = cells[spot] {
+            scrollToVisible(cell.frame.insetBy(dx: -8, dy: -8).intersection(CGRect(x: cell.frame.minX - 8, y: cell.frame.minY - 8, width: cell.frame.width + 16, height: 160)))
+            NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
+        }
+    }
+
+    private func programme(_ spot: Spot) -> Programme? { blocks[Block(channel: channels[spot.column].id, day: dayIndex(spot.start))]?.first { $0.start == spot.start } }
+
+    override func keyDown(with event: NSEvent) {
+        guard event.modifierFlags.isDisjoint(with: [.command, .option, .control]), !channels.isEmpty else { return super.keyDown(with: event) }
+        switch event.keyCode {
+        case 123, 124: move(columns: event.keyCode == 123 ? -1 : 1)
+        case 125, 126: move(rows: event.keyCode == 125 ? 1 : -1)
+        case 36, 76, 49:
+            guard let selected, let programme = programme(selected), let cell = cells[selected] else { return }
+            let channel = channels[selected.column]
+            let isPlayable = programme.start <= .now && (programme.stop > .now || channel.catchupDays > 0)
+            if isPlayable, event.keyCode != 49 { onPlay?(programme, channel) } else { onOpen?(selected, programme, channel, cell.frame) }
+        default: super.keyDown(with: event)
+        }
+    }
+
+    private func start() -> Spot? {
+        // The first arrow lands on what is on in the middle of the view.
+        let line = visibleRect.contains(CGPoint(x: visibleRect.midX, y: y(.now))) ? y(.now) : visibleRect.minY + 60
+        return hit(CGPoint(x: visibleRect.minX + GuideStyle.columnWidth / 2, y: line))?.0
+    }
+
+    private func move(columns: Int) {
+        guard let current = selected else { return select(start()) }
+        let column = current.column + columns
+        guard channels.indices.contains(column) else { return }
+        // The neighbour that is on at the same time, by its middle.
+        let shown = programme(current)
+        let time = max(shown?.start ?? current.start, date(visibleRect.minY)).addingTimeInterval(60)
+        let spot = cells.first { $0.key.column == column && $0.value.programme.map { $0.start <= time && $0.stop > time } == true }?.key
+            ?? cells.filter { $0.key.column == column }.min { abs($0.key.start.timeIntervalSince(time)) < abs($1.key.start.timeIntervalSince(time)) }?.key
+        if let spot { select(spot) }
+    }
+
+    private func move(rows: Int) {
+        guard let current = selected else { return select(start()) }
+        let day = dayIndex(current.start), id = channels[current.column].id
+        let list = (day - 1 ... day + 1).flatMap { blocks[Block(channel: id, day: $0)] ?? [] }
+        guard let index = list.firstIndex(where: { $0.start == current.start }), list.indices.contains(index + rows) else { return }
+        let spot = Spot(column: current.column, start: list[index + rows].start)
+        if cells[spot] == nil { scroll(CGPoint(x: visibleRect.minX, y: max(0, y(spot.start) - visibleRect.height / 3))); update() }
+        select(spot)
+    }
+
+    func clearSelection() { select(nil) }
+
+    // MARK: Accessibility
+
+    override func accessibilityChildren() -> [Any]? {
+        let visible = visibleRect
+        return cells.filter { $0.value.frame.intersects(visible) }.sorted { ($0.key.column, $0.key.start) < ($1.key.column, $1.key.start) }.compactMap { spot, cell in
+            guard let programme = cell.programme else { return nil }
+            let channel = channels[spot.column]
+            let element = GuideElement()
+            element.setAccessibilityParent(self)
+            element.setAccessibilityRole(.cell)
+            element.setAccessibilityLabel([channel.name, programme.start.formatted(date: .omitted, time: .shortened), programme.title].joined(separator: ", "))
+            element.setAccessibilityFrameInParentSpace(cell.frame)
+            element.press = { [weak self] in self?.onPlay?(programme, channel) }
+            return element
+        }
+    }
+
+    private final class GuideElement: NSAccessibilityElement {
+        var press: (() -> Void)?
+        override func accessibilityPerformPress() -> Bool { press?(); return press != nil }
+    }
+}

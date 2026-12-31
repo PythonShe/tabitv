@@ -1,0 +1,110 @@
+name: Tabitv
+options:
+  bundleIdPrefix: com.zheng-she.tabitv
+  deploymentTarget:
+    macOS: "26.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    LOCALIZATION_PREFERS_STRING_CATALOGS: YES
+    SWIFT_EMIT_LOC_STRINGS: YES
+packages:
+  TabiCore:
+    path: ../../Packages/TabiCore
+targets:
+  Tabitv:
+    type: application
+    platform: macOS
+    sources:
+      - path: Tabitv
+    dependencies:
+      - package: TabiCore
+        product: TabiPlayback
+      - package: TabiCore
+        product: TabiCatalog
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.zheng-she.tabitv
+        PRODUCT_NAME: tabitv
+        PRODUCT_MODULE_NAME: Tabitv
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_IDENTITY: "-"
+        # Library validation needs a team; an ad-hoc signature has none, and
+        # the FFmpeg library would not load.
+        ENABLE_HARDENED_RUNTIME: NO
+    entitlements:
+      path: Tabitv/Resources/Tabitv.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.network.client: true
+        com.apple.security.files.user-selected.read-only: true
+        com.apple.security.files.bookmarks.app-scope: true
+    info:
+      path: Tabitv/Resources/Info.plist
+      properties:
+        CFBundleDisplayName: tabitv
+        CFBundleName: tabitv
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        CFBundleDevelopmentRegion: en
+        CFBundleLocalizations: [en, ja, zh-Hans]
+        LSApplicationCategoryType: public.app-category.entertainment
+        NSPrincipalClass: NSApplication
+        NSSupportsAutomaticTermination: false
+        # Most providers and every tuner server at home speak plain HTTP.
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+        NSLocalNetworkUsageDescription: "tabitv plays channels from tuner servers in your home network."
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Playlist
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [public.m3u-playlist]
+        CFBundleURLTypes:
+          - CFBundleURLName: com.zheng-she.tabitv
+            CFBundleURLSchemes: [tabitv]
+  TabitvTests:
+    type: bundle.unit-test
+    platform: macOS
+    # Hosts no app: the tests build the controllers themselves, so running
+    # them opens no window and touches none of the user's data.
+    sources:
+      - path: TabitvTests
+      - path: Tabitv
+        excludes:
+          - App/main.swift
+          - Resources/Info.plist
+          - Resources/Tabitv.entitlements
+      - path: ../../Packages/TabiCore/Tests/TabiCatalogTests/Support/Server.swift
+      - path: ../../Packages/TabiCore/Tests/TabiPlaybackTests/Support/Fixtures.swift
+    dependencies:
+      - package: TabiCore
+        product: TabiPlayback
+      - package: TabiCore
+        product: TabiCatalog
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.zheng-she.tabitv.tests
+        TEST_HOST: ""
+        BUNDLE_LOADER: ""
+        CODE_SIGN_IDENTITY: "-"
+    # A generated file names NSApplication as the principal class, and the
+    # test runner would make a second one.
+    info:
+      path: TabitvTests/Info.plist
+      properties:
+        CFBundleLocalizations: [en, ja, zh-Hans]
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+schemes:
+  Tabitv:
+    build:
+      targets:
+        Tabitv: all
+        TabitvTests: [test]
+    test:
+      targets: [TabitvTests]
