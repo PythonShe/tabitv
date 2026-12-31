@@ -21,6 +21,7 @@ targets:
     platform: macOS
     sources:
       - path: Tabitv
+      - path: ../../assets/AppIcon.icon
     dependencies:
       - package: TabiCore
         product: TabiPlayback

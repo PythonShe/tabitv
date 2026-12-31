@@ -18,6 +18,9 @@ core. For a closed group, not published.
   guide, search, history), `tabiprobe` (plays a stream without a window).
 - `apps/macos`: the app. `project.yml` makes the Xcode project, `Info.plist`
   and entitlements; none of those is committed.
+- `assets`: the app icon. `AppIcon.icon` is the source, edited in Icon
+  Composer, and the one the app builds from. The light and dark SVG and PNG
+  are copies for use elsewhere; renew them when it changes.
 - `scripts/build-vendor.sh`: FFmpeg (LGPL) and libaribcaption, needed once
   before anything builds.
 

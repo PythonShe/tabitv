@@ -1,0 +1,194 @@
+{
+  "fill-specializations": [
+    {
+      "value": {
+        "linear-gradient": [
+          "srgb:1.00000,1.00000,1.00000,1.00000",
+          "srgb:0.89020,0.90196,0.92549,1.00000"
+        ]
+      }
+    },
+    {
+      "appearance": "dark",
+      "value": {
+        "linear-gradient": [
+          "srgb:0.16471,0.17647,0.20392,1.00000",
+          "srgb:0.07059,0.07451,0.09020,1.00000"
+        ]
+      }
+    }
+  ],
+  "groups": [
+    {
+      "layers": [
+        {
+          "fill-specializations": [
+            {
+              "value": {
+                "linear-gradient": [
+                  "srgb:0.07059,0.35294,0.58824,1.00000",
+                  "srgb:0.03137,0.18431,0.39216,1.00000"
+                ]
+              }
+            },
+            {
+              "appearance": "dark",
+              "value": {
+                "linear-gradient": [
+                  "srgb:0.05490,0.27451,0.47451,1.00000",
+                  "srgb:0.01961,0.12157,0.27843,1.00000"
+                ]
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "linear-gradient": [
+                  "srgb:0.35294,0.35294,0.35294,1.00000",
+                  "srgb:0.22745,0.22745,0.22745,1.00000"
+                ]
+              }
+            }
+          ],
+          "image-name": "sea.svg",
+          "name": "sea"
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.2
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": true,
+        "value": 0.2
+      }
+    },
+    {
+      "layers": [
+        {
+          "fill-specializations": [
+            {
+              "value": {
+                "linear-gradient": [
+                  "srgb:1.00000,0.96471,0.87843,1.00000",
+                  "srgb:1.00000,0.82353,0.60392,1.00000"
+                ]
+              }
+            },
+            {
+              "appearance": "dark",
+              "value": {
+                "linear-gradient": [
+                  "srgb:1.00000,0.95294,0.84706,1.00000",
+                  "srgb:1.00000,0.79608,0.55686,1.00000"
+                ]
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "linear-gradient": [
+                  "srgb:1.00000,1.00000,1.00000,1.00000",
+                  "srgb:1.00000,1.00000,1.00000,1.00000"
+                ]
+              }
+            }
+          ],
+          "glass": false,
+          "image-name": "sun.svg",
+          "name": "sun"
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0
+      },
+      "specular": false,
+      "translucency": {
+        "enabled": false,
+        "value": 0.2
+      }
+    },
+    {
+      "layers": [
+        {
+          "fill-specializations": [
+            {
+              "value": {
+                "linear-gradient": [
+                  "srgb:0.07059,0.28627,0.54902,1.00000",
+                  "srgb:0.52549,0.78431,0.89412,1.00000"
+                ]
+              }
+            },
+            {
+              "appearance": "dark",
+              "value": {
+                "linear-gradient": [
+                  "srgb:0.04706,0.18431,0.38824,1.00000",
+                  "srgb:0.37255,0.63922,0.76863,1.00000"
+                ]
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "linear-gradient": [
+                  "srgb:0.43137,0.43137,0.43137,1.00000",
+                  "srgb:0.76863,0.76863,0.76863,1.00000"
+                ]
+              }
+            }
+          ],
+          "image-name": "sky.svg",
+          "name": "sky"
+        },
+        {
+          "fill-specializations": [
+            {
+              "value": {
+                "linear-gradient": [
+                  "srgb:0.78824,0.80392,0.83922,1.00000",
+                  "srgb:0.68235,0.70196,0.74510,1.00000"
+                ]
+              }
+            },
+            {
+              "appearance": "dark",
+              "value": {
+                "linear-gradient": [
+                  "srgb:0.55294,0.57255,0.61569,1.00000",
+                  "srgb:0.41569,0.43529,0.47843,1.00000"
+                ]
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "linear-gradient": [
+                  "srgb:0.60392,0.60392,0.60392,1.00000",
+                  "srgb:0.54118,0.54118,0.54118,1.00000"
+                ]
+              }
+            }
+          ],
+          "image-name": "foot.svg",
+          "name": "foot"
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.4
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": false,
+        "value": 0.2
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": "shared"
+  }
+}

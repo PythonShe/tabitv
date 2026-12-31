@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="ground" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#FFFFFF"/><stop offset="1" stop-color="#E3E6EC"/></linearGradient>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#12498C"/><stop offset="1" stop-color="#86C8E4"/></linearGradient>
+    <linearGradient id="sea" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#125A96"/><stop offset="1" stop-color="#082F64"/></linearGradient>
+    <linearGradient id="sun" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#FFF6E0"/><stop offset="1" stop-color="#FFD29A"/></linearGradient>
+    <linearGradient id="foot" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#C9CDD6"/><stop offset="1" stop-color="#AEB3BE"/></linearGradient>
+  </defs>
+  <path d="M0.0 403.6C0.0 287.4 0.0 229.3 19.8 166.7C44.6 98.4 98.4 44.6 166.7 19.8C229.3 0.0 287.4 0.0 403.6 0.0L620.4 0.0C736.6 0.0 794.7 0.0 857.3 19.8C925.6 44.6 979.4 98.4 1004.2 166.7C1024.0 229.3 1024.0 287.4 1024.0 403.6L1024.0 620.4C1024.0 736.6 1024.0 794.7 1004.2 857.3C979.4 925.6 925.6 979.4 857.3 1004.2C794.7 1024.0 736.6 1024.0 620.4 1024.0L403.6 1024.0C287.4 1024.0 229.3 1024.0 166.7 1004.2C98.4 979.4 44.6 925.6 19.8 857.3C0.0 794.7 0.0 736.6 0.0 620.4Z" fill="url(#ground)"/>
+  <rect x="132" y="232" width="760" height="480" rx="124" fill="url(#sky)"/>
+  <rect x="372" y="768" width="280" height="40" rx="20" fill="url(#foot)"/>
+  <circle cx="668" cy="420" r="82" fill="url(#sun)"/>
+  <path d="M132 548H892V588A124 124 0 0 1 768 712H256A124 124 0 0 1 132 588Z" fill="url(#sea)"/>
+</svg>
