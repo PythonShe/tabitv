@@ -16,7 +16,9 @@ final class Server: @unchecked Sendable {
     private let lock = NSLock()
     private var handler: @Sendable (String, [String: String]) -> Answer
     private var _requests: [String] = []
+    private var _queries: [[String: String]] = []
     var requests: [String] { lock.withLock { _requests } }
+    var queries: [[String: String]] { lock.withLock { _queries } }
 
     init(_ handler: @escaping @Sendable (_ path: String, _ query: [String: String]) -> Answer) async throws {
         self.handler = handler
@@ -40,7 +42,7 @@ final class Server: @unchecked Sendable {
             guard let self, let data, let line = String(decoding: data, as: UTF8.self).split(separator: "\r\n").first,
                   let parts = URLComponents(string: String(line.split(separator: " ")[1])) else { return connection.cancel() }
             let query = Dictionary((parts.queryItems ?? []).map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { $1 })
-            let handler = lock.withLock { _requests.append(parts.path); return self.handler }
+            let handler = lock.withLock { _requests.append(parts.path); _queries.append(query); return self.handler }
             var answer = handler(parts.path, query), extra = ""
             // Players ask for the rest of a file after a seek.
             if answer.status == 200, let range = String(decoding: data, as: UTF8.self).firstMatch(of: /(?i)range: bytes=(\d+)-/), let from = Int(range.1), from < answer.body.count {

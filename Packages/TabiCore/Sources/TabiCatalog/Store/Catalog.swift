@@ -25,6 +25,9 @@ public final class Catalog: Sendable {
     let pool: DatabasePool
     private let listeners = Mutex<[UUID: AsyncStream<Change>.Continuation]>([:])
 
+    /// Opens the store away from the caller's thread; it may have to migrate.
+    @concurrent public static func open(_ directory: URL) async throws -> Catalog { try Catalog(directory: directory) }
+
     /// - Parameter directory: is created if needed. Only its owner can read
     ///   the database, which holds the logins of the sources.
     public init(directory: URL) throws {
@@ -230,6 +233,15 @@ public final class Catalog: Sendable {
     }
 
     public enum Title: Sendable, Hashable { case movie(Int64), episode(Int64) }
+
+    /// Where to go on. Lists on screen may not know it yet.
+    public func resume(_ title: Title) async throws -> Double {
+        let (table, id) = switch title {
+        case let .movie(id): ("movie", id)
+        case let .episode(id): ("episode", id)
+        }
+        return try await pool.read { try Double.fetchOne($0, sql: "SELECT resume FROM \(table) WHERE id = ?", arguments: [id]) ?? 0 }
+    }
 
     /// Remembers where to go on. The first minute and the credits do not count.
     public func setProgress(_ title: Title, position: Double, duration: Double?) async throws {

@@ -38,6 +38,17 @@ public actor Refresher {
         try await task.value
     }
 
+    /// Starts over, because the source changed under a running refresh.
+    public func restart(_ id: Int64) async throws {
+        if let task = running[id] {
+            task.cancel()
+            _ = await task.result
+            // The first caller clears up on its next turn.
+            while running[id] == task { await Task.yield() }
+        }
+        try await refresh(id)
+    }
+
     public func cancel(_ id: Int64) { running[id]?.cancel() }
 
     /// Refreshes what is older than the interval. Failures are noted on the

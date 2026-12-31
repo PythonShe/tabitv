@@ -91,6 +91,11 @@ public struct Channel: Sendable, Identifiable, Hashable, FetchableRecord {
     public let catchupDays: Int
     public var isFavorite: Bool
 
+    /// Whether the provider still has what was on.
+    public func keeps(_ programme: Programme, at now: Date = .now) -> Bool {
+        catchupDays > 0 && programme.start <= now && programme.start >= now.addingTimeInterval(-Double(catchupDays) * 86400)
+    }
+
     static let columns = """
     c.id, c.sourceID, c.groupID, c.name, coalesce(c.listNumber, c.remoteNumber) AS number, coalesce(c.logo, (SELECT icon FROM guideChannel WHERE id = c.guideChannelID)) AS logo,
     c.isRadio, c.isProtected, c.isMissing, c.guideChannelID IS NOT NULL AS hasGuide, coalesce(c.catchup ->> '$.days', 0) AS catchupDays, c.favoriteAt IS NOT NULL AS isFavorite
