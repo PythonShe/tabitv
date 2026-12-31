@@ -8,6 +8,7 @@ final class FrameQueue: @unchecked Sendable {
     private var generation = 0
     private var epoch = 0
     private var closed = false
+    private var repeats = false
     private var lastQueued: TimeInterval?
     private var _capacity: Int
     private var _late = 0
@@ -18,6 +19,7 @@ final class FrameQueue: @unchecked Sendable {
     /// Pictures that were replaced before the display could show them.
     var lateFrames: Int { condition.withLock { _late } }
     var totalFrames: Int { condition.withLock { _total } }
+    var isRepeating: Bool { condition.withLock { repeats } }
     var count: Int { condition.withLock { frames.count } }
     var firstTime: TimeInterval? { condition.withLock { frames.first?.pts } }
     var lastTime: TimeInterval? { condition.withLock { lastQueued } }
@@ -60,6 +62,7 @@ final class FrameQueue: @unchecked Sendable {
                 frames.removeFirst()
             }
             guard let due else { return nil }
+            repeats = false
             condition.broadcast()
             defer { shown = due }
             // The preview picture is already on screen.
@@ -71,11 +74,19 @@ final class FrameQueue: @unchecked Sendable {
     /// shows something while sound is still buffering.
     func takeFirst() -> VideoFrame? {
         condition.withLock {
+            if repeats, let shown {
+                repeats = false
+                return shown
+            }
             guard shown == nil, let first = frames.first else { return nil }
             shown = first
             return first
         }
     }
+
+    /// Hands out the picture on screen once more, for whoever shows the
+    /// pictures from now on.
+    func repeatShown() { condition.withLock { repeats = shown != nil } }
 
     /// Lets go of pictures nobody collected, as when the window is hidden.
     func dropLate(before time: TimeInterval) {

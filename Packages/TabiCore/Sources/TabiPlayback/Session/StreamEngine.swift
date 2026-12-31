@@ -156,6 +156,7 @@ final class StreamEngine: PlaybackEngine, @unchecked Sendable {
     }
 
     func setSettings(_ settings: FrameProcessor.Settings) { lock.withLock { self.settings = settings } }
+    func repeatPicture() { frames.repeatShown() }
     func setVisible(_ visible: Bool) { lock.withLock { isVisible = visible } }
     func networkCameBack() { demuxer.retryNow() }
 
@@ -188,7 +189,7 @@ final class StreamEngine: PlaybackEngine, @unchecked Sendable {
 
     func nextFrame(hostTime: CFTimeInterval, halfRefresh: TimeInterval) -> VideoFrame? {
         let running = lock.withLock { isRunning }
-        return running ? frames.next(at: output.time(atHostTime: hostTime), halfRefresh: halfRefresh) : frames.takeFirst()
+        return running ? frames.next(at: output.time(atHostTime: hostTime), halfRefresh: halfRefresh) ?? (frames.isRepeating ? frames.takeFirst() : nil) : frames.takeFirst()
     }
 
     func overlays(hostTime: CFTimeInterval, pictureSize: CGSize) -> (version: Int, items: [Overlay]) {
@@ -507,7 +508,8 @@ final class StreamEngine: PlaybackEngine, @unchecked Sendable {
                 setState(.playing)
             }
         } else if paused {
-            if lock.withLock({ startTime }) != nil { setState(.paused) }
+            // Opened while paused: the first picture is all there is to do.
+            if lock.withLock({ startTime }) != nil || frames.firstTime != nil { setState(.paused) }
         } else if lock.withLock({ info }) != nil {
             let picture = frames.firstTime
             let ready = !needsPicture || picture != nil || lock.withLock { videoFinished }

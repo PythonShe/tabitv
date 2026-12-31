@@ -166,6 +166,7 @@ final class SystemEngine: NSObject, PlaybackEngine, AVPlayerItemLegibleOutputPus
     }
 
     func setSettings(_ settings: FrameProcessor.Settings) { lock.withLock { self.settings = settings } }
+    func repeatPicture() { frames.repeatShown() }
     func setVisible(_ visible: Bool) { lock.withLock { isVisible = visible } }
     func networkCameBack() {
         guard lock.withLock({ !isPaused && !isStopped }) else { return }

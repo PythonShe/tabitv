@@ -17,6 +17,7 @@ public enum HeadlessProbe {
             case .tracks(let s):
                 let names = s.tracks.map { "\($0.id):\($0.codec)\($0.isDualMono ? "(dual)" : "")/\($0.language ?? "-")" }
                 log("\(stamp()) tracks \(names.joined(separator: " ")) audio=\(s.audio ?? -1) sub=\(s.subtitle ?? -1)")
+            case .canResume: log("\(stamp()) network is back")
             }
         }
         player.play(item)

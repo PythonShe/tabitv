@@ -57,6 +57,8 @@ protocol PlaybackEngine: FrameSource {
     func setDualMono(_ mode: MediaTrack.DualMono)
     func setVolume(_ volume: Float, muted: Bool)
     func setSettings(_ settings: FrameProcessor.Settings)
+    /// Somebody else shows the pictures from now on.
+    func repeatPicture()
     /// False while nobody can see the picture; sound goes on.
     func setVisible(_ visible: Bool)
     func networkCameBack()

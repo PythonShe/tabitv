@@ -23,6 +23,9 @@ public final class Player {
         case state(PlaybackState)
         case tracks(TrackSelection)
         case aspect(Double)
+        /// The network is back after a recording failed. Only the app knows
+        /// the address of what comes next.
+        case canResume
     }
 
     public let renderer = VideoRenderer()
@@ -66,9 +69,9 @@ public final class Player {
 
     // MARK: Control
 
-    public func play(_ item: Item) {
+    public func play(_ item: Item, paused: Bool = false) {
         self.item = item
-        isPaused = false
+        isPaused = paused
         tracks = TrackSelection()
         setState(.opening)
         load(item, preferring: needsOwnEngine.contains(item.request.url) ? .stream : nil)
@@ -101,7 +104,7 @@ public final class Player {
     /// the newest picture of a live channel.
     public func reload() {
         guard var item else { return }
-        if item.kind != .live { item.startAt = position }
+        if item.kind != .live { item.startAt = state == .ended ? 0 : position }
         play(item)
     }
 
@@ -175,6 +178,7 @@ public final class Player {
             feed?.setEnhance(settings.enhance)
             feed?.setAspect(aspect)
             show(engine)
+            engine?.repeatPicture()
         }
     }
 
@@ -348,6 +352,8 @@ public final class Player {
     private func networkChanged(online: Bool) {
         defer { isOnline = online }
         guard online, !isOnline else { return }
-        if case .failed(let error) = state, error.isTransient { reload() } else { engine?.networkCameBack() }
+        if case .failed(let error) = state, error.isTransient {
+            if item?.kind == .recording { onEvent?(.canResume) } else { reload() }
+        } else { engine?.networkCameBack() }
     }
 }
