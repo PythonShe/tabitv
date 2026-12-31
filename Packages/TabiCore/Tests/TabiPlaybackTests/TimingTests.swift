@@ -41,6 +41,23 @@ import Testing
         #expect(abs(out[7]! - 10.5) < 1e-6)
     }
 
+    @Test func aGapInOneTrackKeepsItInSync() {
+        var m = TimelineMapper()
+        _ = feed(&m, 0, [100], duration: 0.5)
+        _ = feed(&m, 1, [100], duration: 0.5)
+        _ = feed(&m, 0, stride(from: 100.5, through: 110, by: 0.5).map(\.self), duration: 0.5)
+        let sound = feed(&m, 1, [110, 110.5], duration: 0.5)
+        #expect(sound == [10, 10.5])
+    }
+
+    @Test func aStepBackLongAfterAReconnectIsNotAReplay() {
+        var m = TimelineMapper()
+        _ = feed(&m, 0, [100])
+        m.sourceReconnected()
+        _ = feed(&m, 0, stride(from: 100.5, through: 120, by: 0.5).map(\.self), duration: 0.5)
+        #expect(feed(&m, 0, [100]).first! != nil)
+    }
+
     @Test func aBackwardJumpWithoutReconnectKeepsPlaying() {
         var m = TimelineMapper()
         _ = feed(&m, 0, [100, 100.033])

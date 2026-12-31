@@ -14,6 +14,8 @@ struct TimelineMapper: Sendable {
         /// A server that replays its burst after a reconnect sends at most
         /// this much again.
         var replayWindow: TimeInterval = 45
+        /// How long after a reconnect a step back still counts as a replay.
+        var replayWatch: TimeInterval = 5
     }
 
     enum Result: Equatable, Sendable {
@@ -30,6 +32,8 @@ struct TimelineMapper: Sendable {
         var lastDuration: TimeInterval = 0
         /// Dropping replayed packets until the raw time passes this.
         var skipUntil: TimeInterval?
+        /// Media time left in which a step back is a replay.
+        var watchesReplay: TimeInterval = 0
     }
 
     var limits = Limits()
@@ -37,11 +41,10 @@ struct TimelineMapper: Sendable {
     private var tracks: [Int: Track] = [:]
     /// The furthest end time handed out, where a new segment begins.
     private(set) var end: TimeInterval = 0
-    private var replayTracks: Set<Int> = []
 
     /// The live source continues on a new connection.
     mutating func sourceReconnected() {
-        replayTracks = Set(tracks.keys)
+        for id in tracks.keys { tracks[id]?.watchesReplay = limits.replayWatch }
     }
 
     /// Forgets everything; used after a seek.
@@ -74,17 +77,20 @@ struct TimelineMapper: Sendable {
         let step = raw - track.lastRaw
         let jumped = step < -limits.backwardTolerance || step > limits.forwardTolerance
         if jumped {
-            if replayTracks.remove(id) != nil, step < 0, step > -limits.replayWindow {
+            if track.watchesReplay > 0, step < 0, step > -limits.replayWindow {
+                track.watchesReplay = 0
                 track.skipUntil = track.lastRaw
                 return .duplicate
             }
             let newest = segments.count - 1
             if newest > track.segment, isPlausible(raw + segments[newest].offset) {
                 track.segment = newest
-            } else {
+            } else if step < 0 || abs(raw + segments[track.segment].offset - end) > limits.forwardTolerance {
                 track.segment = openSegment(raw: raw)
             }
+            // Otherwise only this track was silent while the others went on.
         }
+        track.watchesReplay = max(0, track.watchesReplay - max(0, duration))
         track.lastRaw = raw
         track.lastDuration = duration
         return finish(raw + segments[track.segment].offset, duration)
