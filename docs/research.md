@@ -34,8 +34,7 @@ Likely causes of Lume's dropped frames, from its code and notes:
 ## Enhancement timings
 
 Median ms per frame, each step alone, synthetic 8-bit frames, Apple M5 Pro,
-macOS 27.3. A 50 fps channel allows 20 ms. Speed only; picture quality is not
-judged yet.
+macOS 27.3. A 50 fps channel allows 20 ms.
 
 | Source | Noise reduction | Super resolution | 2x interpolation | MetalFX to 2160 lines |
 |---|---|---|---|---|
@@ -50,3 +49,20 @@ judged yet.
   relatives, not `420v`) and reads one previous and two next frames.
 - Starting an interpolation session took 0.5 to 0.9 s, super resolution up to
   0.5 s on first use. Start sessions off the main thread.
+- The scaler fails without spare rows below the source picture
+  (`ExtendedPixels` in its buffer attributes); decoder buffers have none.
+
+## Enhancement quality
+
+Two real 1080i broadcasts, deinterlaced and scaled to 720p as the original,
+then coded again as MPEG-2 (noise) or halved and enlarged (super resolution).
+Closeness is PSNR of the luma; detail is the edge energy that is left, 1 being
+the original. `TABI_ENHANCE` in `QualityLab` repeats it.
+
+| Clip | Noise filter at 0.6, 5 Mbit/s | 2.5 Mbit/s | Super resolution against linear | Detail |
+|---|---|---|---|---|
+| Outdoor report | 35.1 -> 35.5 dB | 31.9 -> 32.4 dB | 30.2 -> 30.6 dB | 0.45 -> 0.85 |
+| Studio | 42.0 -> 41.5 dB | 38.4 -> 38.6 dB | 32.3 -> 33.0 dB | 0.41 -> 0.80 |
+
+Super resolution is what one sees. The noise filter is subtle: it helps poor
+channels a little and costs clean ones less than anyone notices.

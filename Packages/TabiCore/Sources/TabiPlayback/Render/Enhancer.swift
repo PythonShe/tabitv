@@ -25,8 +25,9 @@ private extension VTFrameProcessor {
 ///
 /// It looks two pictures ahead, so output runs two behind input.
 final class NoiseFilter {
-    /// Gentle on purpose: film grain and faces should survive.
-    static let strength: Float = 0.35
+    /// Closest to the original over MPEG-2 at 2.5 and 5 Mbit/s of two real
+    /// broadcasts, between 0.1 and 1. At 1 it eats detail.
+    static let strength: Float = 0.6
 
     private struct Item {
         var frame: VideoFrame
@@ -162,9 +163,18 @@ final class SuperResolution {
 
     deinit { processor.endSession() }
 
+    /// The scaler reads rows below the picture and refuses a buffer without.
+    private func hasRoom(_ buffer: CVPixelBuffer) -> Bool {
+        var right = 0, bottom = 0
+        CVPixelBufferGetExtendedPixels(buffer, nil, &right, nil, &bottom)
+        let wanted = configuration.sourcePixelBufferAttributes
+        func rows(_ key: CFString) -> Int { (wanted[key as String] as? NSNumber)?.intValue ?? 0 }
+        return right >= rows(kCVPixelBufferExtendedPixelsRightKey) && bottom >= rows(kCVPixelBufferExtendedPixelsBottomKey)
+    }
+
     func process(_ frame: VideoFrame) -> VideoFrame {
         var source = frame.pixelBuffer
-        if CVPixelBufferGetPixelFormatType(source) != inputFormat {
+        if CVPixelBufferGetPixelFormatType(source) != inputFormat || !hasRoom(source) {
             guard let copy = inputPool.make(width: width, height: height, format: inputFormat, extra: configuration.sourcePixelBufferAttributes),
                   VTPixelTransferSessionTransferImage(transfer, from: source, to: copy) == noErr else { return frame }
             source = copy

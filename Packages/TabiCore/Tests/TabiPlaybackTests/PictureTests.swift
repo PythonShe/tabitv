@@ -7,11 +7,15 @@ import Testing
 /// Raw NV12 pictures of one size.
 struct Clip {
     let data: Data
-    let width = 1440, height = 1080
+    let width: Int, height: Int
     var size: Int { width * height * 3 / 2 }
     var count: Int { data.count / size }
 
-    init(_ url: URL) throws { data = try Data(contentsOf: url, options: .alwaysMapped) }
+    init(_ url: URL, width: Int = 1440, height: Int = 1080) throws {
+        data = try Data(contentsOf: url, options: .alwaysMapped)
+        self.width = width
+        self.height = height
+    }
 
     func luma(_ index: Int) -> [UInt8] {
         let from = data.startIndex + index * size
@@ -189,6 +193,41 @@ private func bob(_ woven: [UInt8], keep: Int, width: Int, height: Int) -> [UInt8
         #expect(close(try draw(y: 63, cb: 102, cr: 240, color: .hd, enhance: enhance), SIMD3(1, 0, 0)))
         #expect(close(try draw(y: 32, cb: 240, cr: 118, color: .hd, enhance: enhance), SIMD3(0, 0, 1)))
         #expect(close(try draw(y: 173, cb: 42, cr: 26, color: .hd, enhance: enhance), SIMD3(0, 1, 0)))
+    }
+
+    /// HDR reaches the layer as it was sent, and the layer is told what it
+    /// is; the system does the rest. Anything we changed would show as wrong
+    /// brightness on every display.
+    @Test(arguments: [ColorInfo.Transfer.pq, .hlg]) func hdrPassesThrough(transfer: ColorInfo.Transfer) throws {
+        let gpu = try #require(GPU.shared), renderer = try #require(VideoRenderer(gpu: gpu))
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgr10a2Unorm, width: 256, height: 256, mipmapped: false)
+        d.usage = [.renderTarget, .shaderRead]
+        d.storageMode = .shared
+        let target = try #require(gpu.device.makeTexture(descriptor: d))
+        // Grey steps from black over reference white to the brightest.
+        for code in [64, 300, 573, 760, 940] {
+            var buffer: CVPixelBuffer?
+            CVPixelBufferCreate(nil, 128, 128, kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+                                [kCVPixelBufferIOSurfacePropertiesKey: [String: Int](), kCVPixelBufferMetalCompatibilityKey: true] as CFDictionary, &buffer)
+            CVPixelBufferLockBaseAddress(buffer!, [])
+            for (plane, value) in [(0, code), (1, 512)] {
+                let words = CVPixelBufferGetBaseAddressOfPlane(buffer!, plane)!.assumingMemoryBound(to: UInt16.self)
+                for i in 0 ..< CVPixelBufferGetBytesPerRowOfPlane(buffer!, plane) / 2 * CVPixelBufferGetHeightOfPlane(buffer!, plane) { words[i] = UInt16(value << 6) }
+            }
+            CVPixelBufferUnlockBaseAddress(buffer!, [])
+            let commands = try #require(gpu.queue.makeCommandBuffer())
+            renderer.draw(VideoFrame(pixelBuffer: buffer!, pts: 0, duration: 1, displayAspect: 1, color: ColorInfo(matrix: .bt2020, wideGamut: true, transfer: transfer)),
+                          to: target, enhance: true, commands: commands)
+            commands.commit()
+            commands.waitUntilCompleted()
+            var pixel: UInt32 = 0
+            target.getBytes(&pixel, bytesPerRow: 1024, from: MTLRegionMake2D(128, 128, 1, 1), mipmapLevel: 0)
+            let wanted = Double(code - 64) / 876
+            for shift in [0, 10, 20] { #expect(abs(Double(pixel >> shift & 1023) / 1023 - wanted) < 0.004, "\(code)") }
+        }
+        #expect(renderer.layer.wantsExtendedDynamicRangeContent)
+        #expect(renderer.layer.colorspace?.name == (transfer == .pq ? CGColorSpace.itur_2100_PQ : CGColorSpace.itur_2100_HLG))
+        #expect(renderer.layer.edrMetadata != nil)
     }
 
     @Test func standardDefinitionUsesItsOwnMatrix() throws {
