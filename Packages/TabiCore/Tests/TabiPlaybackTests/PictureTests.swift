@@ -1,0 +1,225 @@
+import CoreVideo
+import Foundation
+import Metal
+import Testing
+@testable import TabiPlayback
+
+/// Raw NV12 pictures of one size.
+struct Clip {
+    let data: Data
+    let width = 1440, height = 1080
+    var size: Int { width * height * 3 / 2 }
+    var count: Int { data.count / size }
+
+    init(_ url: URL) throws { data = try Data(contentsOf: url, options: .alwaysMapped) }
+
+    func luma(_ index: Int) -> [UInt8] {
+        let from = data.startIndex + index * size
+        return [UInt8](data[from ..< from + width * height])
+    }
+
+    /// Two pictures of a 60p clip woven into one 60i frame.
+    func interlaced(_ index: Int, pts: TimeInterval, duration: TimeInterval) -> VideoFrame {
+        let a = frame(index * 2, pts: pts, duration: duration, interlaced: true)
+        let b = frame(index * 2 + 1, pts: pts, duration: duration, interlaced: true)
+        CVPixelBufferLockBaseAddress(a.pixelBuffer, [])
+        CVPixelBufferLockBaseAddress(b.pixelBuffer, .readOnly)
+        for plane in 0 ..< 2 {
+            let to = CVPixelBufferGetBaseAddressOfPlane(a.pixelBuffer, plane)!, from = CVPixelBufferGetBaseAddressOfPlane(b.pixelBuffer, plane)!
+            let stride = CVPixelBufferGetBytesPerRowOfPlane(a.pixelBuffer, plane)
+            for y in Swift.stride(from: 1, to: plane == 0 ? height : height / 2, by: 2) {
+                to.advanced(by: y * stride).copyMemory(from: from.advanced(by: y * stride), byteCount: width)
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(b.pixelBuffer, .readOnly)
+        CVPixelBufferUnlockBaseAddress(a.pixelBuffer, [])
+        return a
+    }
+
+    func frame(_ index: Int, pts: TimeInterval, duration: TimeInterval, interlaced: Bool) -> VideoFrame {
+        var buffer: CVPixelBuffer?
+        CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, [
+            kCVPixelBufferIOSurfacePropertiesKey: [String: Int](), kCVPixelBufferMetalCompatibilityKey: true,
+        ] as CFDictionary, &buffer)
+        let base = data.startIndex + index * size
+        CVPixelBufferLockBaseAddress(buffer!, [])
+        data.withUnsafeBytes { bytes in
+            for plane in 0 ..< 2 {
+                let target = CVPixelBufferGetBaseAddressOfPlane(buffer!, plane)!
+                let stride = CVPixelBufferGetBytesPerRowOfPlane(buffer!, plane)
+                for y in 0 ..< (plane == 0 ? height : height / 2) {
+                    let from = base - data.startIndex + (plane == 0 ? y * width : width * height + y * width)
+                    target.advanced(by: y * stride).copyMemory(from: bytes.baseAddress!.advanced(by: from), byteCount: width)
+                }
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(buffer!, [])
+        return VideoFrame(pixelBuffer: buffer!, pts: pts, duration: duration, isInterlaced: interlaced, isTopFieldFirst: true,
+                          displayAspect: 16 / 9, color: .hd)
+    }
+}
+
+func luma(_ buffer: CVPixelBuffer) -> [UInt8] {
+    CVPixelBufferLockBaseAddress(buffer, .readOnly)
+    defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+    let width = CVPixelBufferGetWidth(buffer), height = CVPixelBufferGetHeight(buffer)
+    let base = CVPixelBufferGetBaseAddressOfPlane(buffer, 0)!, stride = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)
+    var out = [UInt8](repeating: 0, count: width * height)
+    for y in 0 ..< height {
+        out.withUnsafeMutableBytes { $0.baseAddress!.advanced(by: y * width).copyMemory(from: base.advanced(by: y * stride), byteCount: width) }
+    }
+    return out
+}
+
+func psnr(_ a: [UInt8], _ b: [UInt8]) -> Double {
+    var sum = 0
+    for i in 0 ..< min(a.count, b.count) { let d = Int(a[i]) - Int(b[i]); sum += d * d }
+    return sum == 0 ? 99 : 10 * log10(255 * 255 * Double(a.count) / Double(sum))
+}
+
+/// Line doubling, the simplest thing that could work.
+private func bob(_ woven: [UInt8], keep: Int, width: Int, height: Int) -> [UInt8] {
+    var out = woven
+    for y in 0 ..< height where y % 2 != keep {
+        let up = y > 0 ? y - 1 : y + 1, down = y < height - 1 ? y + 1 : y - 1
+        for x in 0 ..< width { out[y * width + x] = UInt8((Int(woven[up * width + x]) + Int(woven[down * width + x])) / 2) }
+    }
+    return out
+}
+
+@Suite(.serialized) struct DeinterlacerTests {
+    private let frameTime = 1001.0 / 30000
+
+    @Test func bringsBackEveryFilmFrame() throws {
+        let original = try Clip(Fixtures.film24()), telecined = try Clip(Fixtures.filmTelecined())
+        let deinterlacer = try #require(Deinterlacer())
+        var out: [VideoFrame] = []
+        for i in 0 ..< telecined.count {
+            out += deinterlacer.process(telecined.frame(i, pts: Double(i) * frameTime, duration: frameTime, interlaced: true))
+        }
+        #expect(deinterlacer.cadence.isFilm)
+        let film = out.suffix(12)
+        for frame in film {
+            let pixels = luma(frame.pixelBuffer)
+            let best = (0 ..< original.count).map { psnr(pixels, original.luma($0)) }.max()!
+            #expect(best > 45, "a film frame came back damaged: \(best) dB")
+        }
+        let steps = zip(film, film.dropFirst()).map { $1.pts - $0.pts }
+        #expect(steps.allSatisfy { abs($0 - 1001.0 / 24000) < 0.0005 }, "uneven film: \(steps)")
+    }
+
+    @Test func rebuildsSixtyPicturesFromSixtyFields() throws {
+        let original = try Clip(Fixtures.video60()), interlaced = try Clip(Fixtures.video60i())
+        let deinterlacer = try #require(Deinterlacer())
+        var out: [VideoFrame] = []
+        for i in 0 ..< interlaced.count {
+            out += deinterlacer.process(interlaced.frame(i, pts: Double(i) * frameTime, duration: frameTime, interlaced: true))
+        }
+        let steps = zip(out, out.dropFirst()).map { $1.pts - $0.pts }
+        #expect(steps.allSatisfy { abs($0 - frameTime / 2) < 1e-6 })
+        var ours = 0.0, simple = 0.0
+        for k in 6 ..< 26 {
+            let truth = original.luma(k)
+            ours += psnr(luma(out[k].pixelBuffer), truth) / 20
+            simple += psnr(bob(interlaced.luma(k / 2), keep: k % 2, width: 1440, height: 1080), truth) / 20
+        }
+        print("deinterlace: ours \(ours) dB, line doubling \(simple) dB")
+        // Line doubling flatters itself on this soft pattern, so equal is
+        // already good; QualityLab measures real footage.
+        #expect(ours > 44 && ours > simple - 0.5)
+    }
+
+    @Test func stillPicturesKeepEveryLine() throws {
+        let clip = try Clip(Fixtures.film24())
+        let deinterlacer = try #require(Deinterlacer())
+        var out: [VideoFrame] = []
+        for i in 0 ..< 6 { out += deinterlacer.process(clip.frame(3, pts: Double(i) * frameTime, duration: frameTime, interlaced: true)) }
+        #expect(out.count == 5)
+        #expect(out.allSatisfy { psnr(luma($0.pixelBuffer), clip.luma(3)) > 60 })
+    }
+
+    @Test func fineStillDetailBeatsLineDoubling() throws {
+        let clip = try Clip(Fixtures.film24())
+        let doubled = psnr(bob(clip.luma(3), keep: 0, width: 1440, height: 1080), clip.luma(3))
+        #expect(doubled < 60)
+    }
+
+    @Test func progressiveVideoPassesUntouched() throws {
+        let clip = try Clip(Fixtures.film24())
+        let deinterlacer = try #require(Deinterlacer())
+        let frame = clip.frame(0, pts: 1, duration: frameTime, interlaced: false)
+        let out = deinterlacer.process(frame)
+        #expect(out.count == 1 && out[0].pixelBuffer === frame.pixelBuffer)
+    }
+}
+
+@Suite(.serialized) struct RendererTests {
+    /// Draws one flat colour and reads the middle pixel back.
+    private func draw(y: UInt8, cb: UInt8, cr: UInt8, color: ColorInfo, size: Int = 256, enhance: Bool = false) throws -> SIMD3<Double> {
+        let gpu = try #require(GPU.shared)
+        let renderer = try #require(VideoRenderer(gpu: gpu))
+        var buffer: CVPixelBuffer?
+        CVPixelBufferCreate(nil, 128, 128, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, [
+            kCVPixelBufferIOSurfacePropertiesKey: [String: Int](), kCVPixelBufferMetalCompatibilityKey: true,
+        ] as CFDictionary, &buffer)
+        CVPixelBufferLockBaseAddress(buffer!, [])
+        memset(CVPixelBufferGetBaseAddressOfPlane(buffer!, 0)!, Int32(y), CVPixelBufferGetBytesPerRowOfPlane(buffer!, 0) * 128)
+        let chroma = CVPixelBufferGetBaseAddressOfPlane(buffer!, 1)!.assumingMemoryBound(to: UInt8.self)
+        for i in stride(from: 0, to: CVPixelBufferGetBytesPerRowOfPlane(buffer!, 1) * 64, by: 2) { chroma[i] = cb; chroma[i + 1] = cr }
+        CVPixelBufferUnlockBaseAddress(buffer!, [])
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgr10a2Unorm, width: size, height: size, mipmapped: false)
+        d.usage = [.renderTarget, .shaderRead]
+        d.storageMode = .shared
+        let target = try #require(gpu.device.makeTexture(descriptor: d))
+        let commands = try #require(gpu.queue.makeCommandBuffer())
+        renderer.draw(VideoFrame(pixelBuffer: buffer!, pts: 0, duration: 1, displayAspect: 1, color: color), to: target, enhance: enhance, commands: commands)
+        commands.commit()
+        commands.waitUntilCompleted()
+        var pixel: UInt32 = 0
+        target.getBytes(&pixel, bytesPerRow: size * 4, from: MTLRegionMake2D(size / 2, size / 2, 1, 1), mipmapLevel: 0)
+        return SIMD3(Double(pixel >> 20 & 1023), Double(pixel >> 10 & 1023), Double(pixel & 1023)) / 1023
+    }
+
+    private func close(_ a: SIMD3<Double>, _ b: SIMD3<Double>) -> Bool { abs(a.x - b.x) < 0.012 && abs(a.y - b.y) < 0.012 && abs(a.z - b.z) < 0.012 }
+
+    @Test(arguments: [false, true]) func showsTheRightColours(enhance: Bool) throws {
+        // 100 percent bars in limited range BT.709.
+        #expect(close(try draw(y: 235, cb: 128, cr: 128, color: .hd, enhance: enhance), SIMD3(1, 1, 1)))
+        #expect(close(try draw(y: 16, cb: 128, cr: 128, color: .hd, enhance: enhance), SIMD3(0, 0, 0)))
+        #expect(close(try draw(y: 63, cb: 102, cr: 240, color: .hd, enhance: enhance), SIMD3(1, 0, 0)))
+        #expect(close(try draw(y: 32, cb: 240, cr: 118, color: .hd, enhance: enhance), SIMD3(0, 0, 1)))
+        #expect(close(try draw(y: 173, cb: 42, cr: 26, color: .hd, enhance: enhance), SIMD3(0, 1, 0)))
+    }
+
+    @Test func standardDefinitionUsesItsOwnMatrix() throws {
+        #expect(close(try draw(y: 81, cb: 90, cr: 240, color: ColorInfo(matrix: .bt601)), SIMD3(1, 0, 0)))
+    }
+}
+
+@Suite struct FrameQueueTests {
+    private func frame(_ pts: TimeInterval) -> VideoFrame {
+        var buffer: CVPixelBuffer?
+        CVPixelBufferCreate(nil, 16, 16, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, nil, &buffer)
+        return VideoFrame(pixelBuffer: buffer!, pts: pts, duration: 0.1, displayAspect: 1, color: .hd)
+    }
+
+    @Test func showsEachPictureWhenDue() {
+        let q = FrameQueue()
+        for i in 0 ..< 5 { q.append(frame(Double(i))) }
+        #expect(q.next(at: 0, halfRefresh: 0.01)?.pts == 0)
+        #expect(q.next(at: 0.5, halfRefresh: 0.01) == nil)
+        #expect(q.next(at: 0.995, halfRefresh: 0.01)?.pts == 1)
+        #expect(q.next(at: 3.2, halfRefresh: 0.01)?.pts == 3)
+        #expect(q.lateFrames == 1)
+    }
+
+    @Test func aFlushFreesAWaitingProducer() async {
+        let q = FrameQueue(capacity: 1)
+        q.append(frame(0))
+        async let added = Task.detached { q.append(self.frame(1)) }.value
+        try? await Task.sleep(for: .milliseconds(50))
+        q.flush()
+        #expect(await added == false)
+        #expect(q.count == 0)
+    }
+}

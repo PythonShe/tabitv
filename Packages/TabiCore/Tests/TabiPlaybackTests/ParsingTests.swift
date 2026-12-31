@@ -1,0 +1,144 @@
+import CommonCrypto
+import Foundation
+import Testing
+@testable import TabiPlayback
+
+@Suite struct SnifferTests {
+    private func packets(_ count: Int, pid: Int, scrambled: Bool) -> Data {
+        var data = Data()
+        for _ in 0 ..< count {
+            var packet = Data([0x47, UInt8(pid >> 8), UInt8(pid & 0xFF), scrambled ? 0xD0 : 0x10])
+            packet.append(Data(count: 184))
+            data.append(packet)
+        }
+        return data
+    }
+
+    @Test func tellsSourcesApart() {
+        #expect(SourceSniffer.kind(of: Data("#EXTM3U\r\n#EXT-X-VERSION:3".utf8)) == .hls)
+        #expect(SourceSniffer.kind(of: Data("\u{FEFF}#EXTM3U\n".utf8)) == .hls)
+        #expect(SourceSniffer.kind(of: Data("<!DOCTYPE html><html>".utf8)) == .webPage)
+        #expect(SourceSniffer.kind(of: packets(20, pid: 256, scrambled: false)) == .transportStream)
+        #expect(SourceSniffer.kind(of: Data([0, 0, 0, 0x20]) + Data("ftypisom".utf8)) == .other)
+    }
+
+    @Test func findsPacketsAfterGarbage() {
+        #expect(SourceSniffer.kind(of: Data([1, 2, 3, 4, 5]) + packets(20, pid: 256, scrambled: false)) == .transportStream)
+    }
+
+    @Test func seesEncryptionDespiteAClearPhoneService() {
+        let mixed = packets(60, pid: 0x111, scrambled: true) + packets(10, pid: 0x1C8, scrambled: false)
+        #expect(SourceSniffer.kind(of: mixed) == .scrambled)
+        let mostlyClear = packets(20, pid: 0x111, scrambled: true) + packets(60, pid: 0x200, scrambled: false)
+        #expect(SourceSniffer.kind(of: mostlyClear) == .transportStream)
+    }
+
+    @Test func onlyAllMPEG2PlaylistsNeedOurDecoder() {
+        let mixed = "#EXTM3U\n#EXT-X-STREAM-INF:CODECS=\"mp2v.61\"\na\n#EXT-X-STREAM-INF:CODECS=\"hvc1\"\nb\n"
+        #expect(!SourceSniffer.needsOwnDecoder(mixed))
+        #expect(SourceSniffer.needsOwnDecoder("#EXTM3U\n#EXT-X-STREAM-INF:CODECS=\"mp2v.61\"\na\n"))
+        #expect(!SourceSniffer.needsOwnDecoder("#EXTM3U\n#EXTINF:4,\na.ts\n"))
+    }
+}
+
+@Suite struct DualMonoTests {
+    private func frame(config: Int, element: UInt8) -> [UInt8] {
+        [0xFF, 0xF9, 0x4C | UInt8(config >> 2), UInt8(config & 3) << 6 | 0x01, 0x20, 0x1F, 0xFC, element << 5 | 0x02, 1, 2, 3]
+    }
+
+    private func repaired(_ bytes: [UInt8]) -> [UInt8] {
+        var bytes = bytes
+        bytes.withUnsafeMutableBytes { DualMono.repair($0) }
+        return bytes
+    }
+
+    @Test func marksTwoSinglesAsTwoChannels() {
+        let out = repaired(frame(config: 0, element: 0))
+        #expect(out[2] & 1 == 0 && out[3] >> 6 == 2)
+        // Everything else in the header stays.
+        #expect(out[2] == 0x4C && out[3] & 0x3F == 0x01)
+    }
+
+    @Test func leavesEverythingElseAlone() {
+        for bytes in [frame(config: 0, element: 5), frame(config: 2, element: 1), frame(config: 6, element: 0), [0xFF, 0xF9]] {
+            #expect(repaired(bytes) == bytes)
+        }
+    }
+}
+
+@Suite struct SPSTests {
+    @Test func readsInterlaceFromEncodedStreams() throws {
+        let progressive = try Fixtures.make("sps-p.h264", ["-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25", "-frames:v", "2",
+                                                          "-c:v", "libx264", "-pix_fmt", "yuv420p", "-f", "h264"])
+        let interlaced = try Fixtures.make("sps-i.h264", ["-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=25", "-frames:v", "2",
+                                                         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-flags", "+ildct+ilme", "-f", "h264"])
+        func check(_ url: URL) throws -> Bool? { try Data(contentsOf: url).withUnsafeBytes { H264SPS.allowsInterlace(in: $0) } }
+        #expect(try check(progressive) == false)
+        #expect(try check(interlaced) == true)
+    }
+
+    @Test func survivesGarbage() {
+        for count in 0 ..< 40 {
+            let bytes = [0, 0, 1, 0x67] + (0 ..< count).map { UInt8(truncatingIfNeeded: $0 &* 73) }
+            _ = bytes.withUnsafeBytes { H264SPS.allowsInterlace(in: $0) }
+        }
+        #expect([UInt8](repeating: 0, count: 64).withUnsafeBytes { H264SPS.allowsInterlace(in: $0) } == nil)
+    }
+}
+
+@Suite struct DecryptorTests {
+    @Test func decryptsInPieces() throws {
+        let key = Data(0 ..< 16), iv = Data(repeating: 7, count: 16)
+        let plain = Data((0 ..< 5000).map { UInt8(truncatingIfNeeded: $0) })
+        var cipher = Data(count: plain.count + 16)
+        var moved = 0
+        let size = cipher.count
+        cipher.withUnsafeMutableBytes { out in
+            plain.withUnsafeBytes { input in key.withUnsafeBytes { key in iv.withUnsafeBytes { iv in
+                _ = CCCrypt(CCOperation(kCCEncrypt), CCAlgorithm(kCCAlgorithmAES), CCOptions(kCCOptionPKCS7Padding),
+                            key.baseAddress, 16, iv.baseAddress, input.baseAddress, plain.count, out.baseAddress, size, &moved)
+            } } }
+        }
+        cipher = cipher.prefix(moved)
+        let decryptor = try #require(CBCDecryptor(key: key, iv: iv))
+        var out = Data()
+        var buffer = [UInt8](repeating: 0, count: 1024)
+        var offset = 0
+        while offset < cipher.count {
+            let n = min(777, cipher.count - offset)
+            cipher.copyBytes(to: &buffer, from: offset ..< offset + n)
+            let made = decryptor.update(&buffer, count: n, capacity: 1024)
+            out.append(contentsOf: buffer.prefix(made))
+            offset += n
+        }
+        let made = decryptor.finish(into: &buffer, capacity: 1024)
+        out.append(contentsOf: buffer.prefix(made))
+        #expect(out == plain)
+    }
+}
+
+@Suite struct PrivacyTests {
+    @Test func requestsNeverPrintTheirURL() {
+        let request = StreamRequest(url: URL(string: "http://host/live/user/secret/1.ts")!, headers: ["Authorization": "secret"])
+        for text in ["\(request)", String(describing: request), String(reflecting: request), "\(Player.Item(request))"] {
+            #expect(!text.contains("secret") && !text.contains("host"))
+        }
+        var dumped = ""
+        dump(request, to: &dumped)
+        #expect(!dumped.contains("secret"))
+    }
+}
+
+@Suite struct CaptionTextTests {
+    @Test func stripsASSMarkup() {
+        #expect(CaptionText.plain(ass: "0,0,Default,,0,0,0,,{\\i1}Hello,{\\i0} you\\Nthere") == "Hello, you\nthere")
+    }
+
+    @Test func drawsInsideThePicture() throws {
+        let overlay = try #require(CaptionText.overlay("字幕のテスト\nsecond line", size: CGSize(width: 1920, height: 1080)))
+        #expect(CGRect(x: 0, y: 0, width: 1, height: 1).contains(overlay.rect))
+        #expect(overlay.rect.midX > 0.49 && overlay.rect.midX < 0.51)
+        #expect(overlay.rect.minY > 0.7)
+        #expect(CaptionText.overlay("  \n ", size: CGSize(width: 1920, height: 1080)) == nil)
+    }
+}
