@@ -634,7 +634,8 @@ import Testing
         await player.shutDown()
     }
 
-    @Test func theChosenLanguageSurvivesALoss() async throws {
+    /// Also when the first attempt to open it again fails.
+    @Test(arguments: [0.0, 4]) func theChosenLanguageSurvivesALoss(outage: TimeInterval) async throws {
         let folder = Fixtures.directory, type = "application/vnd.apple.mpegurl"
         let hls = ["-f", "hls", "-hls_time", "2", "-hls_list_size", "0", "-hls_segment_filename"]
         let source = try Fixtures.make("live.ts", Fixtures.ts(seconds: 40)).path
@@ -650,8 +651,9 @@ import Testing
         ls.m3u8
 
         """.utf8)
-        let isLost = Mutex(false)
+        let isLost = Mutex(false), lostAt = Mutex(Date.distantPast)
         let server = try await FaultServer { _, path, _ in
+            if -lostAt.withLock({ $0 }).timeIntervalSinceNow < outage { return .init(status: 503) }
             if path == "/master.m3u8" { return .init(contentType: type, body: master, sendsLength: true) }
             if path.contains(".m3u8") { return .init(contentType: type, body: path.hasPrefix("/lv") ? video : sound, sendsLength: true) }
             if path.hasPrefix("/lv"), (Int(path.dropFirst(3).dropLast(3)) ?? 0) > 4, !isLost.withLock({ $0 }) { return .init(status: 503) }
@@ -661,8 +663,8 @@ import Testing
         player.setVolume(0, muted: true)
         func chosen() -> String? { player.tracks.tracks.first { $0.id == player.tracks.audio }?.language }
         player.play(.init(StreamRequest(url: server.url("/master.m3u8")), kind: .recording))
-        player.onEvent = { if case .state(.buffering(reconnecting: true)) = $0 { isLost.withLock { $0 = true } } }
-        let deadline = Date(timeIntervalSinceNow: 34)
+        player.onEvent = { if case .state(.buffering(reconnecting: true)) = $0 { if !isLost.withLock({ $0 }) { lostAt.withLock { $0 = .now } }; isLost.withLock { $0 = true } } }
+        let deadline = Date(timeIntervalSinceNow: 38)
         while player.tracks.tracks.isEmpty, Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
         // Not the one the languages of this Mac lead to.
         let first = try #require(player.tracks.audio)
@@ -674,11 +676,14 @@ import Testing
             try await Task.sleep(for: .milliseconds(8))
         }
         // What is asked for before the source is open again counts too.
+        if outage > 0 { try await Task.sleep(for: .seconds(3)) }
         player.selectAudio(other.id)
+        player.selectSubtitle(nil)
+        #expect(player.tracks.audio == other.id)
         player.setPaused(true)
         player.seek(to: 20)
         #expect(player.position == 20)
-        try await Task.sleep(for: .seconds(4))
+        try await Task.sleep(for: .seconds(outage > 0 ? 6 : 4))
         #expect(player.state == .paused && (17 ... 21).contains(player.position))
         player.setPaused(false)
         var seen = 0
@@ -691,6 +696,7 @@ import Testing
         #expect(other.language != nil && chosen() == other.language)
         #expect(player.position > 17)
         await player.shutDown()
+        #expect(player.position == 0)
     }
 
     @Test func radioOpenedPausedIsPaused() async throws {

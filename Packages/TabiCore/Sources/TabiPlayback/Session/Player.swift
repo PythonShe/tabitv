@@ -96,6 +96,7 @@ public final class Player {
     public func stop() {
         generation += 1
         item = nil
+        recovery = Recovery()
         let previous = opening
         previous?.cancel()
         opening = nil
@@ -146,7 +147,7 @@ public final class Player {
     }
 
     public func selectAudio(_ id: Int, dualMono mode: MediaTrack.DualMono? = nil) {
-        if tracks.audio != id { engine?.selectAudio(id) }
+        if tracks.audio != id, !choose({ $0.audio = id }) { engine?.selectAudio(id) }
         if let mode {
             dualMono = mode
             engine?.setDualMono(mode)
@@ -155,7 +156,7 @@ public final class Player {
 
     public func selectSubtitle(_ id: Int?) {
         prefersSubtitles = id != nil
-        engine?.selectSubtitle(id)
+        if !choose({ $0.subtitle = id }) { engine?.selectSubtitle(id) }
     }
 
     public func setVolume(_ volume: Float, muted: Bool) {
@@ -355,10 +356,11 @@ public final class Player {
             if case .buffering = new, state == .playing, adaptAfterStall() { return }
             setState(new)
         case .tracks(let selection):
+            // Neither the old engine nor one that failed to open has a say.
+            guard recovery.tracks == nil || !recovery.isWaiting && !selection.tracks.isEmpty else { return }
             tracks = selection
             onEvent?(.tracks(selection))
-            // The old engine still answers while the new one waits.
-            if recovery.isWaiting { recovery.tracks = selection } else { chooseTracksAgain() }
+            chooseTracksAgain()
         case .aspect(let value):
             aspect = value
             feed?.setAspect(value)
@@ -432,6 +434,15 @@ public final class Player {
             self.item = item
             load(item, preferring: .system)
         }
+        return true
+    }
+
+    /// While the source is opened again a choice is noted for later.
+    private func choose(_ change: (inout TrackSelection) -> Void) -> Bool {
+        guard recovery.tracks != nil else { return false }
+        change(&tracks)
+        recovery.tracks = tracks
+        onEvent?(.tracks(tracks))
         return true
     }
 
