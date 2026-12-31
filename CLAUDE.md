@@ -1,0 +1,35 @@
+# tabitv
+
+Native IPTV player for macOS, with mobile to follow. Few features, strong
+core. For a closed group, not published.
+
+## Stack
+
+- Newest stable Xcode, Swift and SDKs. Swift 6 language mode.
+- AppKit on macOS and UIKit on mobile, programmatic layout. No SwiftUI, no
+  Catalyst.
+- Min macOS 26, no availability checks below it.
+- Prefer Apple frameworks. Third-party code is mainstream and maintained, or
+  we write it ourselves.
+
+## Rules
+
+- The main thread never waits on network, disk, parsing, a database or a
+  decoder.
+- Lists and grids recycle their views. A data refresh never reloads what is
+  not on screen.
+- Domain and playback code imports no AppKit or UIKit and tests headless.
+- One stream open per source unless the user asks for more: close the old one
+  before opening the next. Providers limit connections.
+- Stream URLs and playlists carry credentials. Never log them, commit them or
+  put them in fixtures; tests use generated streams.
+- AGPL, GPL and unlicensed players are reference only: never copy their code.
+- A feature outside the scope in `docs/plan.md` needs the user's word first.
+
+## Docs
+
+This file holds the standards and the repo as it is. Plans, designs, research
+and decisions go in `docs/`.
+
+- `docs/plan.md`: scope, engine design, targets, build order.
+- `docs/research.md`: existing players, engine options, enhancement timings.
