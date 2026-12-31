@@ -40,6 +40,8 @@ tar xf "$work/aribcaption-$ARIB_VERSION.tar.gz" -C "$work/src"
 export MACOSX_DEPLOYMENT_TARGET=$MIN_MACOS
 jobs=$(sysctl -n hw.ncpu)
 
+# Its static build hides every symbol, and ours is re-exported from a dylib.
+sed -i '' 's/VISIBILITY_PRESET hidden/VISIBILITY_PRESET default/' "$work/src/libaribcaption-$ARIB_VERSION/CMakeLists.txt"
 cmake -S "$work/src/libaribcaption-$ARIB_VERSION" -B "$work/src/arib-build" \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 \
   -DCMAKE_OSX_DEPLOYMENT_TARGET=$MIN_MACOS -DCMAKE_INSTALL_PREFIX="$prefix" >"$work/arib.log"
