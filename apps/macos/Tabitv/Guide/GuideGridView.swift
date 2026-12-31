@@ -239,7 +239,7 @@ final class GuideGridView: NSView {
         paint(cell)
         guard height >= 11 else { return cell }
         let isDark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-        let key = GuideTextCache.Key(channel: channels[column].id, start: programme.start, title: programme.title, width: Int(cell.frame.width - 12), height: Int(height), isDark: isDark, hasContrast: hasContrast, scale: Int(scale))
+        let key = GuideTextCache.Key(channel: channels[column].id, programme: programme, width: Int(cell.frame.width - 12), height: Int(height), isDark: isDark, hasContrast: hasContrast, scale: Int(scale))
         cell.key = key
         cell.text.contentsScale = scale
         if let image = cache.cached(key) { cell.text.contents = image } else {

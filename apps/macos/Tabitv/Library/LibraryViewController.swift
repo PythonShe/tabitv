@@ -456,6 +456,10 @@ final class SeriesViewController: NSViewController, NSTableViewDataSource, NSTab
         @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
         override var isFlipped: Bool { true }
 
+        override var backgroundStyle: NSView.BackgroundStyle {
+            didSet { bar.tint = backgroundStyle == .emphasized ? .white : .controlAccentColor }
+        }
+
         override func layout() {
             super.layout()
             let w = bounds.width

@@ -64,8 +64,7 @@ extension GuideStyle {
 final class GuideTextCache: @unchecked Sendable {
     struct Key: Hashable {
         var channel: Int64
-        var start: Date
-        var title: String
+        var programme: Programme
         var width: Int
         var height: Int
         var isDark: Bool

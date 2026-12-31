@@ -283,8 +283,9 @@ final class LiveBadge: NSControl {
         text.draw(at: CGPoint(x: 17, y: bounds.midY - text.size().height / 2))
     }
 
-    override func mouseDown(with event: NSEvent) { if isEnabled, !isAtEdge { sendAction(action, to: target) } }
-    override func accessibilityPerformPress() -> Bool { sendAction(action, to: target) }
+    // At the newest picture it would only tune the same channel again.
+    override func mouseDown(with event: NSEvent) { _ = accessibilityPerformPress() }
+    override func accessibilityPerformPress() -> Bool { isEnabled && !isAtEdge && sendAction(action, to: target) }
 }
 
 /// A thin line that grows a knob under the pointer.
