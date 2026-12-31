@@ -52,9 +52,8 @@ public final class Player {
     private var opening: Opening?
     /// Sources AVPlayer failed on, so that coming back to one is quick.
     private var needsOwnEngine: Set<URL> = []
-    /// Broadcasts the line could not carry; AVPlayer adapts.
-    private var needsSystemEngine: Set<URL> = []
-    private var stalls: [Date] = []
+    /// Broadcasts the line could not carry a moment ago; AVPlayer adapts.
+    private var needsSystemEngine: [URL: Date] = [:]
     /// Closing a connection and opening the next happen here, in order.
     private let transport = DispatchQueue(label: "tabitv.transport", qos: .userInitiated)
     private let monitor = NWPathMonitor()
@@ -77,9 +76,8 @@ public final class Player {
         isPaused = paused
         tracks = TrackSelection()
         setState(.opening)
-        stalls = []
         let url = item.request.url
-        load(item, preferring: needsSystemEngine.contains(url) ? .system : needsOwnEngine.contains(url) ? .stream : nil)
+        load(item, preferring: (needsSystemEngine[url]?.timeIntervalSinceNow ?? -.infinity) > -1800 ? .system : needsOwnEngine.contains(url) ? .stream : nil)
     }
 
     public func stop() {
@@ -349,7 +347,7 @@ public final class Player {
     /// AVPlayer refuses some playlists our engine can play, and plays
     /// interlaced video without ever handing out a picture.
     private func fallBack(after error: StreamError) -> Bool {
-        if (engine as? StreamEngine)?.hasOtherVersion == true { return adapt() }
+        if (engine as? StreamEngine)?.hasOtherVersion == true { return state == .opening && isOnline && error != .offline && adapt() }
         guard let system = engine as? SystemEngine, !system.hasShownPicture, let item, error == .unsupported || error == .unreachable || error == .timedOut else { return false }
         needsOwnEngine.insert(item.request.url)
         load(item, preferring: .stream)
@@ -358,14 +356,16 @@ public final class Player {
 
     /// The broadcast needs a line three times as fast as the other versions.
     private func adaptAfterStall() -> Bool {
-        guard (engine as? StreamEngine)?.hasOtherVersion == true else { return false }
-        stalls = stalls.filter { $0.timeIntervalSinceNow > -120 } + [.now]
-        return stalls.count >= 3 && adapt()
+        // The engine counts what it ran out of, not seeks or outages, and
+        // forgets one after two calm minutes.
+        guard let own = engine as? StreamEngine, own.hasOtherVersion, own.stats.stalls >= 3, isOnline else { return false }
+        return adapt()
     }
 
     private func adapt() -> Bool {
-        guard let item else { return false }
-        needsSystemEngine.insert(item.request.url)
+        guard var item else { return false }
+        if item.kind != .live { item.startAt = position }
+        needsSystemEngine[item.request.url] = .now
         setState(.buffering(reconnecting: true))
         load(item, preferring: .system)
         return true
@@ -380,6 +380,8 @@ public final class Player {
     private func networkChanged(online: Bool) {
         defer { isOnline = online }
         guard online, !isOnline else { return }
+        // Another network may well carry them.
+        needsSystemEngine = [:]
         if case .failed(let error) = state, error.isTransient {
             if item?.kind == .recording { onEvent?(.canResume) } else { reload() }
         } else { engine?.networkCameBack() }

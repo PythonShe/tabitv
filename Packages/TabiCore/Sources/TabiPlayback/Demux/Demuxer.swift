@@ -41,6 +41,12 @@ final class Demuxer: @unchecked Sendable {
     private var hasPacket = false
     private var streams: [Int: StreamState] = [:]
     private var signature: [Int] = []
+    /// How many streams there were when the phone service first showed up.
+    /// What the broadcast adds later belongs to the main one.
+    private var settledCount: Int?
+    private let stateLock = NSLock()
+    private var isReopening = false
+    private var wantsRetry = false
     /// A track change and the packet that brought it arrive together.
     private var pending: [Event] = []
 
@@ -63,8 +69,12 @@ final class Demuxer: @unchecked Sendable {
     // MARK: From any thread
 
     func cancel() { pool.closeAll() }
-    func retryNow() { pool.retryNow() }
-    var isReconnecting: Bool { pool.isReconnecting }
+    func retryNow() {
+        stateLock.withLock { wantsRetry = isReopening }
+        pool.retryNow()
+    }
+
+    var isReconnecting: Bool { stateLock.withLock { isReopening } || pool.isReconnecting }
     var bytesReceived: Int64 { pool.bytes }
 
     // MARK: Opening
@@ -152,6 +162,48 @@ final class Demuxer: @unchecked Sendable {
         refreshTracks()
         pending.removeAll()
         if tracks.isEmpty, !info.isLive { throw .unsupported }
+    }
+
+    /// FFmpeg gives a live playlist up after a few failures, where a single
+    /// stream reconnects inside its reader. Starts over until the playlist
+    /// is back; the timeline goes on where it was.
+    ///
+    /// - Returns: false when the broadcast is over for good.
+    func reopen(giveUpAfter patience: TimeInterval) throws(StreamError) -> Bool {
+        stateLock.withLock { isReopening = true; wantsRetry = false }
+        defer { stateLock.withLock { isReopening = false } }
+        let begin = ProcessInfo.processInfo.systemUptime, before = (info: info, tracks: tracks)
+        var pause: TimeInterval = 0.5
+        while true {
+            avformat_close_input(&format)
+            nested.values.forEach { $0.close() }
+            nested.removeAll()
+            main?.close()
+            main = nil
+            streams = [:]
+            settledCount = nil
+            seenReconnects = 0
+            var problem: StreamError?
+            do throws(StreamError) {
+                try open()
+                // The same address without an end is still the broadcast.
+                guard info.isLive else { info = before.info; return false }
+                info.isISDB = info.isISDB || before.info.isISDB
+                mapper.sourceReconnected()
+                if tracks != before.tracks { pending.append(.tracks(tracks)) }
+                return true
+            } catch { problem = error }
+            info = before.info
+            tracks = before.tracks
+            guard !pool.isClosed else { throw .cancelled }
+            // It worked a moment ago, so even a missing playlist may return.
+            let isFinal = switch problem { case .denied, .protected: true; default: false }
+            if let problem, isFinal || ProcessInfo.processInfo.systemUptime - begin > patience { throw problem }
+            let until = ProcessInfo.processInfo.systemUptime + pause
+            while ProcessInfo.processInfo.systemUptime < until, !pool.isClosed, !stateLock.withLock({ wantsRetry }) { Thread.sleep(forTimeInterval: 0.05) }
+            stateLock.withLock { wantsRetry = false }
+            pause = min(pause * 2, 5)
+        }
     }
 
     private static func duration(of format: UnsafeMutablePointer<AVFormatContext>) -> TimeInterval? {
@@ -370,7 +422,15 @@ final class Demuxer: @unchecked Sendable {
             // the main service is MPEG-2.
             return .video(height: codec.height > 0 ? Int(codec.height) : codec.codec_id == AV_CODEC_ID_MPEG2VIDEO ? 1080 : 0)
         }
-        return Self.mainService(streams).map { indexes[$0] }
+        return Self.mainStreams(streams, settled: &settledCount).map { indexes[$0] }
+    }
+
+    static func mainStreams(_ streams: [Listed], settled: inout Int?) -> [Int] {
+        let count = min(settled ?? streams.count, streams.count)
+        let main = mainService(Array(streams[..<count]))
+        guard main.count < count else { return Array(streams.indices) }
+        settled = count
+        return Array(main) + (count ..< streams.count).filter { if case .video(let height) = streams[$0] { height > 240 } else { true } }
     }
 
     enum Listed: Equatable { case video(height: Int), other }

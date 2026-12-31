@@ -152,7 +152,7 @@ import Testing
         let held = w.engine.position
         try await Task.sleep(for: .seconds(2))
         #expect(abs(w.engine.position - held) < 0.05)
-        #expect(w.engine.liveDelay > 2)
+        #expect(w.engine.liveDelay > 1)
         w.engine.setPaused(false)
         #expect(await w.wait(2) { $0.engine.position > held + 0.5 })
         #expect(w.engine.stats.stalls == 0)
@@ -279,7 +279,33 @@ import Testing
         #expect(w.engine.isLive)
         #expect(w.engine.duration == nil)
         #expect(await w.wait(14) { $0.engine.position > 9 })
+        // Where a playlist begins is no delay of ours.
+        #expect(w.engine.liveDelay < 3)
         #expect(!w.states.contains { if case .failed = $0 { true } else { false } })
+    }
+
+    /// Longer than FFmpeg waits for a playlist, and the engine has to find
+    /// its way back to the newest segments.
+    @Test func liveHLSSurvivesAnOutage() async throws {
+        let segments = try Fixtures.segments()
+        let began = ProcessInfo.processInfo.systemUptime
+        let server = try await FaultServer { _, path, _ in
+            let time = ProcessInfo.processInfo.systemUptime - began
+            if (4 ..< 18).contains(time) { return .init(status: 503) }
+            if path.hasSuffix(".ts") { return .init(body: segments[Int(path.dropFirst().dropLast(3))! % segments.count], sendsLength: true) }
+            let first = Int(time / 2)
+            let list = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:3\n#EXT-X-MEDIA-SEQUENCE:\(first)\n"
+                + (first ..< first + 4).map { "#EXTINF:2.0,\n/\($0).ts\n" }.joined()
+            return .init(contentType: "application/vnd.apple.mpegurl", body: Data(list.utf8), sendsLength: true)
+        }
+        let w = Watcher(engine(server.url("/live.m3u8")))
+        defer { w.stop() }
+        #expect(await w.wait(4) { $0.states.contains(.playing) })
+        #expect(await w.wait(20) { $0.states.contains(.buffering(reconnecting: true)) })
+        #expect(await w.wait(16) { $0.states.last == .playing })
+        #expect(!w.states.contains { if case .failed = $0 { true } else { false } })
+        let time = w.engine.position
+        #expect(await w.wait(6) { $0.engine.position > time + 3 })
     }
 
     /// Some servers put file headers on endless streams.
@@ -457,6 +483,21 @@ import Testing
         #expect(player.state == .playing)
         #expect(player.stats.engine == (works ? "FFmpeg" : "AVPlayer"))
         #expect(player.stats.height == (works ? 1080 : 360))
+        await player.shutDown()
+    }
+
+    @Test func radioOpenedPausedIsPaused() async throws {
+        let body = try Fixtures.radio()
+        let server = try await FaultServer { _, _, _ in .init(body: body) }
+        let player = Player()
+        player.setVolume(0, muted: true)
+        player.play(.init(StreamRequest(url: server.url())), paused: true)
+        let deadline = Date(timeIntervalSinceNow: 5)
+        while player.state != .paused, Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(player.state == .paused)
+        player.setPaused(false)
+        while player.state != .playing, Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(player.state == .playing)
         await player.shutDown()
     }
 

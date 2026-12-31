@@ -14,6 +14,8 @@ final class StreamEngine: PlaybackEngine, @unchecked Sendable {
         /// Decoded sound waiting in the system. Short, so that a language
         /// switch is heard at once.
         var audioAhead: TimeInterval = 1.2
+        /// How long to look for a live playlist that went away.
+        var playlistPatience: TimeInterval = 60
     }
 
     private let request: StreamRequest
@@ -69,6 +71,10 @@ final class StreamEngine: PlaybackEngine, @unchecked Sendable {
     private var videoFinished = false
     private var audioFinished = false
     private var starvedSince: TimeInterval?
+    /// Every channel begins some seconds behind; a playlist by three of its
+    /// segments. Only what comes on top is a delay.
+    private var joinedBehind: TimeInterval = 0
+    private var joinedAt: TimeInterval?
     private var bitrateMark: (time: TimeInterval, bytes: Int64) = (0, 0)
 
     // Timer queue only.
@@ -174,7 +180,7 @@ final class StreamEngine: PlaybackEngine, @unchecked Sendable {
     var duration: TimeInterval? { lock.withLock { info?.duration } }
     var canSeek: Bool { lock.withLock { info?.isSeekable ?? false } }
     var isLive: Bool { lock.withLock { info?.isLive ?? wantsLive } }
-    var liveDelay: TimeInterval { lock.withLock { info?.isLive == true ? bufferedLocked() : 0 } }
+    var liveDelay: TimeInterval { lock.withLock { info?.isLive == true ? max(0, bufferedLocked() - joinedBehind) : 0 } }
 
     var stats: PlaybackStats {
         lock.withLock {
@@ -239,9 +245,10 @@ final class StreamEngine: PlaybackEngine, @unchecked Sendable {
                     switch try demuxer.next() {
                     case .packet(let packet): queue(for: packet.track)?.append(packet)
                     case .tracks(let tracks): take(tracks)
-                    case .end: finishReading()
+                    case .end: if !recover() { finishReading() }
                     }
                 } catch {
+                    if error != .cancelled, recover() { return }
                     // What is buffered still plays, and the timer reports the
                     // failure when it runs out. Until then a seek may help.
                     if error == .cancelled { return lock.withLock { hasReachedEnd = true } }
@@ -249,6 +256,17 @@ final class StreamEngine: PlaybackEngine, @unchecked Sendable {
                     finishReading()
                 }
             }
+        }
+    }
+
+    /// Gets a live playlist going again after FFmpeg gave it up.
+    private func recover() -> Bool {
+        guard demuxer.info.isLive, demuxer.info.format == "hls", !stopped else { return false }
+        do throws(StreamError) {
+            return try demuxer.reopen(giveUpAfter: limits.playlistPatience)
+        } catch {
+            if error != .cancelled { lock.withLock { failure = error } }
+            return false
         }
     }
 
@@ -492,6 +510,11 @@ final class StreamEngine: PlaybackEngine, @unchecked Sendable {
         }
         if hasPendingSeek { return }
 
+        lock.withLock {
+            guard running, joinedAt == nil || now - joinedAt! < 6 else { return }
+            joinedAt = joinedAt ?? now
+            joinedBehind = max(joinedBehind, min(buffered, 40))
+        }
         if running {
             frames.dropLate(before: output.time - 0.3)
             if paused {
@@ -513,7 +536,8 @@ final class StreamEngine: PlaybackEngine, @unchecked Sendable {
             }
         } else if paused {
             // Opened while paused: the first picture is all there is to do.
-            if lock.withLock({ startTime }) != nil || frames.firstTime != nil { setState(.paused) }
+            // Radio has none.
+            if lock.withLock({ startTime != nil || (firstSound != nil && !expectsPicture) }) || frames.firstTime != nil { setState(.paused) }
         } else if lock.withLock({ info }) != nil {
             let picture = frames.firstTime
             let ready = !needsPicture || picture != nil || lock.withLock { videoFinished }
