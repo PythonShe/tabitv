@@ -64,6 +64,7 @@ protocol PlaybackEngine: FrameSource {
     var position: TimeInterval { get }
     var duration: TimeInterval? { get }
     var isLive: Bool { get }
+    var canSeek: Bool { get }
     /// How far behind the newest data a live stream plays.
     var liveDelay: TimeInterval { get }
     var stats: PlaybackStats { get }

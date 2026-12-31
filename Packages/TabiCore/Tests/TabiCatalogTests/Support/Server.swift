@@ -41,8 +41,14 @@ final class Server: @unchecked Sendable {
                   let parts = URLComponents(string: String(line.split(separator: " ")[1])) else { return connection.cancel() }
             let query = Dictionary((parts.queryItems ?? []).map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { $1 })
             let handler = lock.withLock { _requests.append(parts.path); return self.handler }
-            let answer = handler(parts.path, query)
-            let head = "HTTP/1.1 \(answer.status) X\r\nContent-Length: \(answer.body.count)\r\nConnection: close\r\n\r\n"
+            var answer = handler(parts.path, query), extra = ""
+            // Players ask for the rest of a file after a seek.
+            if answer.status == 200, let range = String(decoding: data, as: UTF8.self).firstMatch(of: /(?i)range: bytes=(\d+)-/), let from = Int(range.1), from < answer.body.count {
+                extra = "Content-Range: bytes \(from)-\(answer.body.count - 1)/\(answer.body.count)\r\n"
+                answer.status = 206
+                answer.body = answer.body.suffix(from: answer.body.startIndex + from)
+            }
+            let head = "HTTP/1.1 \(answer.status) X\r\n\(extra)Content-Length: \(answer.body.count)\r\nConnection: close\r\n\r\n"
             connection.send(content: Data(head.utf8) + answer.body, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in connection.cancel() })
         }
     }

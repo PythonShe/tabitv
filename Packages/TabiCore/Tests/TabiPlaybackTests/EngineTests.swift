@@ -158,9 +158,9 @@ import Testing
         #expect(w.engine.stats.stalls == 0)
     }
 
-    @Test func aMovieSeeksResumesAndEnds() async throws {
+    @Test(arguments: [false, true]) func aMovieSeeksResumesAndEnds(serverIsQuiet: Bool) async throws {
         let body = try Data(contentsOf: Fixtures.movie())
-        let server = try await FaultServer { _, _, _ in .init(contentType: "video/mp4", body: body, sendsLength: true, acceptsRanges: true) }
+        let server = try await FaultServer { _, _, _ in .init(contentType: "video/mp4", body: body, sendsLength: true, acceptsRanges: true, hidesRanges: serverIsQuiet) }
         let w = Watcher(engine(server.url("/movie.mp4"), live: false, startAt: 12))
         defer { w.stop() }
         #expect(await w.wait(4) { $0.states.contains(.playing) && !$0.frames.isEmpty })

@@ -164,6 +164,7 @@ final class StreamEngine: PlaybackEngine, @unchecked Sendable {
     }
 
     var duration: TimeInterval? { lock.withLock { info?.duration } }
+    var canSeek: Bool { lock.withLock { info?.isSeekable ?? false } }
     var isLive: Bool { lock.withLock { info?.isLive ?? wantsLive } }
     var liveDelay: TimeInterval { lock.withLock { info?.isLive == true ? bufferedLocked() : 0 } }
 

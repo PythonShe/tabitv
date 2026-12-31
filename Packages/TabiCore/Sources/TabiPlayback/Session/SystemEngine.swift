@@ -184,6 +184,7 @@ final class SystemEngine: NSObject, PlaybackEngine, AVPlayerItemLegibleOutputPus
         return time.isNumeric ? time.seconds : nil
     }
 
+    var canSeek: Bool { duration != nil }
     var isLive: Bool { item.duration.isIndefinite || (wantsLive && !item.duration.isNumeric) }
 
     var liveDelay: TimeInterval {

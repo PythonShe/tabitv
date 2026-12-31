@@ -19,6 +19,8 @@ final class FaultServer: @unchecked Sendable {
         var stallAfter: Int?
         var sendsLength = false
         var acceptsRanges = false
+        /// Answers ranges without ever announcing them.
+        var hidesRanges = false
         /// Claims ranges but answers them with the whole body.
         var ignoresRanges = false
         /// Keeps the client waiting for the headers.
@@ -83,7 +85,7 @@ final class FaultServer: @unchecked Sendable {
         var status = script.status
         var extra = ""
         if script.acceptsRanges {
-            extra += "Accept-Ranges: bytes\r\n"
+            if !script.hidesRanges { extra += "Accept-Ranges: bytes\r\n" }
             if !script.ignoresRanges, let range = headers["range"], let from = Int(range.dropFirst("bytes=".count).prefix { $0.isNumber }) {
                 script.start = from
                 status = 206

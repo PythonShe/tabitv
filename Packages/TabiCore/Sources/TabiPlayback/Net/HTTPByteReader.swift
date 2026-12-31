@@ -210,7 +210,9 @@ final class HTTPByteReader: NSObject, URLSessionDataDelegate, @unchecked Sendabl
 
     private func startTask() {
         var urlRequest = request.urlRequest()
-        if kind == .finite, position > 0 {
+        // Asked for from the first byte on, because many servers can do it
+        // and never say so. A channel is never asked.
+        if kind == .finite, !decidesKind || position > 0 {
             urlRequest.setValue("bytes=\(position)-", forHTTPHeaderField: "Range")
         }
         bodyEnded = false
