@@ -101,6 +101,23 @@ import Testing
         await stand.close()
     }
 
+    @Test func aBadFileIsNamedEvenWhenTheWelcomeIsGone() async throws {
+        let stand = try await Stand()
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let good = folder.appending(path: "good.m3u"), bad = folder.appending(path: "bad.m3u")
+        try Data("http://127.0.0.1/a.ts\n".utf8).write(to: good)
+        try Data("Groceries".utf8).write(to: bad)
+        stand.window.add(files: [good, bad])
+        let sheet = { NSApp.windows.lazy.filter(\.isVisible).compactMap { $0.contentViewController as? AddSourceSheet }.first }
+        #expect(await stand.wait { sheet() != nil && stand.session.sources.count == 1 })
+        let content = try #require(sheet()).content
+        #expect(stand.find(NSTextField.self, in: content) { $0.stringValue == String(localized: "This is not a playlist.") } != nil)
+        sheet().map { $0.presentingViewController?.dismiss($0) }
+        await stand.close()
+    }
+
     @Test func theLiveBadgeOnlyCatchesUp() {
         final class Target: NSObject { var count = 0; @objc func press() { count += 1 } }
         let target = Target(), badge = LiveBadge(frame: .zero)

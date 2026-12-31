@@ -429,7 +429,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     /// The one on screen, or a new one.
     private func sourceView() -> AddSourceView {
         if let welcome = stage.welcomeView { return welcome }
-        if let open = contentViewController?.presentedViewControllers?.lazy.compactMap({ $0 as? AddSourceSheet }).first { return open.content }
+        // Settings has one too.
+        if let open = NSApp.windows.lazy.filter(\.isVisible).compactMap({ $0.contentViewController as? AddSourceSheet }).first { return open.content }
         let sheet = AddSourceSheet(session: session)
         contentViewController?.presentAsSheet(sheet)
         return sheet.content

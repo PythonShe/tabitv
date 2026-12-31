@@ -100,6 +100,12 @@ final class StageViewController: NSViewController {
             // The last source was removed from somewhere else.
             if session.place != .watch { session.show(.watch) }
             let view = AddSourceView(session: session, style: .welcome)
+            view.onLateProblem = { [weak self] problem in
+                guard let self else { return }
+                let sheet = AddSourceSheet(session: self.session)
+                presentAsSheet(sheet)
+                sheet.content.fail(problem)
+            }
             self.view.addSubview(view)
             welcome = view
             arrange()

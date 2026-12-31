@@ -19,6 +19,9 @@ final class AddSourceView: NSView, NSTextFieldDelegate {
     private var work: Task<Void, Never>?
     private var needsLogin = false { didSet { needsLayout = true } }
     var onDone: (() -> Void)?
+    /// The welcome goes with the first source, too soon to say what was wrong
+    /// with the others.
+    var onLateProblem: ((CatalogError) -> Void)?
 
     init(session: Session, style: Style) {
         self.session = session
@@ -135,7 +138,7 @@ final class AddSourceView: NSView, NSTextFieldDelegate {
         spinner.stopAnimation(nil)
     }
 
-    private func fail(_ error: CatalogError) {
+    func fail(_ error: CatalogError) {
         problem.stringValue = SourceText.problem(error)
         NSAccessibility.post(element: problem, notification: .announcementRequested, userInfo: [.announcement: problem.stringValue, .priority: NSAccessibilityPriorityLevel.high.rawValue])
     }
@@ -228,7 +231,10 @@ final class AddSourceView: NSView, NSTextFieldDelegate {
             }
             try await save(sources)
             // One bad file does not keep the others out.
-            if let problem { throw problem }
+            if let problem {
+                guard let onLateProblem, !sources.isEmpty else { throw problem }
+                return onLateProblem((problem as? CatalogError) ?? .notFound)
+            }
             onDone?()
         }
     }
