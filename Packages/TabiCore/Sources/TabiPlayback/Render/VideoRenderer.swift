@@ -48,9 +48,11 @@ public final class VideoRenderer: NSObject, CAMetalDisplayLinkDelegate, @uncheck
     private var scaler: (any MTLFXSpatialScaler)?
     private var scalerKey: [Int] = []
     private var layerColor: LayerColor?
-    /// Counts what is brighter than white, for the shoulder.
-    private let beyondWhite: any MTLBuffer
+    /// The source goes beyond white, for the shoulder. The GPU answers later,
+    /// maybe after a change of channel, so answers name their source. Both
+    /// guarded by the lock.
     private var goesBeyondWhite = false
+    private var whiteSource = 0
     private var shoulder: Float = 0
     private var overlayTextures: [(texture: any MTLTexture, rect: CGRect)] = []
     private var overlayVersion = -1
@@ -65,8 +67,7 @@ public final class VideoRenderer: NSObject, CAMetalDisplayLinkDelegate, @uncheck
     }
 
     init?(gpu: GPU?) {
-        guard let gpu, let convert = gpu.computePipeline("convert_color"),
-              let beyondWhite = gpu.device.makeBuffer(length: 4, options: .storageModeShared) else { return nil }
+        guard let gpu, let convert = gpu.computePipeline("convert_color") else { return nil }
         func pipeline(_ fragment: String, blend: Bool) -> (any MTLRenderPipelineState)? {
             let d = MTLRenderPipelineDescriptor()
             d.vertexFunction = gpu.library.makeFunction(name: "quad_vertex")
@@ -86,7 +87,6 @@ public final class VideoRenderer: NSObject, CAMetalDisplayLinkDelegate, @uncheck
               let overlay = pipeline("overlay_fragment", blend: true) else { return nil }
         self.gpu = gpu
         self.convert = convert
-        self.beyondWhite = beyondWhite
         self.present = present
         self.overlay = overlay
         super.init()
@@ -179,7 +179,10 @@ public final class VideoRenderer: NSObject, CAMetalDisplayLinkDelegate, @uncheck
         }
         if clear {
             frame = nil
-            goesBeyondWhite = false
+            lock.withLock {
+                goesBeyondWhite = false
+                whiteSource += 1
+            }
             shoulder = 0
             overlayTextures = []
             overlayVersion = -1
@@ -212,13 +215,14 @@ public final class VideoRenderer: NSObject, CAMetalDisplayLinkDelegate, @uncheck
 
     /// Draws one picture. Also the entry point for offscreen tests.
     func draw(_ frame: VideoFrame?, to target: any MTLTexture, enhance: Bool, commands: any MTLCommandBuffer) {
-        guard let frame, let planes = gpu.planes(of: frame.pixelBuffer), let picture = pictureTexture(frame) else {
+        guard let frame, let planes = gpu.planes(of: frame.pixelBuffer), let picture = pictureTexture(frame),
+              let beyondWhite = gpu.device.makeBuffer(length: 4, options: .storageModeShared) else {
             clear(target, commands)
             return
         }
         updateLayer(for: frame)
         frameIndex &+= 1
-        watchWhite(pixels: frame.width * frame.height)
+        watchWhite(beyondWhite, pixels: frame.width * frame.height, commands)
 
         if let encoder = commands.makeComputeCommandEncoder() {
             var params = Self.colorParams(frame.color, tenBit: frame.isTenBit, width: frame.width)
@@ -342,12 +346,16 @@ public final class VideoRenderer: NSObject, CAMetalDisplayLinkDelegate, @uncheck
     /// A channel that keeps to the rules is shown as it is. Once one goes
     /// beyond white, its brightest parts make room, slowly enough that nobody
     /// sees it happen, and stay so.
-    private func watchWhite(pixels: Int) {
-        let count = beyondWhite.contents().assumingMemoryBound(to: UInt32.self)
-        // The shader looks at one pixel in 64.
-        if Int(count.pointee) * 64 > pixels / 1000 { goesBeyondWhite = true }
-        count.pointee = 0
-        if goesBeyondWhite { shoulder = min(1, shoulder + 1 / 90) }
+    private func watchWhite(_ counter: any MTLBuffer, pixels: Int, _ commands: any MTLCommandBuffer) {
+        counter.contents().storeBytes(of: 0, as: UInt32.self)
+        let (isBeyond, source) = lock.withLock { (goesBeyondWhite, whiteSource) }
+        if isBeyond { shoulder = min(1, shoulder + 1 / 90) }
+        nonisolated(unsafe) let counter = counter
+        commands.addCompletedHandler { [weak self] _ in
+            // The shader looks at one pixel in 64.
+            guard let self, Int(counter.contents().load(as: UInt32.self)) * 64 > pixels / 1000 else { return }
+            lock.withLock { if source == self.whiteSource { self.goesBeyondWhite = true } }
+        }
     }
 
     private struct LayerColor: Equatable {

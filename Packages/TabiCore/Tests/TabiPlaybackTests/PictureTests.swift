@@ -267,6 +267,41 @@ private func bob(_ woven: [UInt8], keep: Int, width: Int, height: Int) -> [UInt8
         return pixels.map { Int($0 >> 10 & 1023) }
     }
 
+    /// The answer of the last channel's pictures arrives after the change.
+    @Test func brightWhitesOfOneChannelLeaveTheNextAlone() async throws {
+        final class One: FrameSource, @unchecked Sendable {
+            let frame: VideoFrame
+            init(_ frame: VideoFrame) { self.frame = frame }
+            func nextFrame(hostTime: CFTimeInterval, halfRefresh: TimeInterval) -> VideoFrame? { frame }
+            func overlays(hostTime: CFTimeInterval, pictureSize: CGSize) -> (version: Int, items: [Overlay]) { (0, []) }
+        }
+        let renderer = try #require(VideoRenderer(gpu: GPU.shared)), gpu = try #require(GPU.shared), size = 256
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgr10a2Unorm, width: size, height: size, mipmapped: false)
+        d.usage = [.renderTarget, .shaderRead]
+        d.storageMode = .shared
+        nonisolated(unsafe) let target = try #require(gpu.device.makeTexture(descriptor: d))
+        func watch(_ level: UInt8, pictures: Int) async {
+            var buffer: CVPixelBuffer?
+            CVPixelBufferCreate(nil, size, size, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                                [kCVPixelBufferIOSurfacePropertiesKey: [String: Int](), kCVPixelBufferMetalCompatibilityKey: true] as CFDictionary, &buffer)
+            CVPixelBufferLockBaseAddress(buffer!, [])
+            for (plane, value) in [(0, level), (1, 128)] { memset(CVPixelBufferGetBaseAddressOfPlane(buffer!, plane)!, Int32(value), CVPixelBufferGetBytesPerRowOfPlane(buffer!, plane) * size / (plane + 1)) }
+            CVPixelBufferUnlockBaseAddress(buffer!, [])
+            let source = One(VideoFrame(pixelBuffer: buffer!, pts: 0, duration: 1, displayAspect: 1, color: .hd))
+            renderer.setSource(source)
+            for _ in 0 ..< pictures {
+                await withCheckedContinuation { next in renderer.drawNext(hostTime: 0, size: CGSize(width: size, height: size), to: { _ in target }, done: { next.resume() }) }
+            }
+            withExtendedLifetime(source) { renderer.setSource(nil) }
+            renderer.drawNext(hostTime: 0, size: CGSize(width: size, height: size), to: { _ in target }, done: {})
+        }
+        await watch(250, pictures: 10)
+        await watch(235, pictures: 100)
+        var pixel: UInt32 = 0
+        target.getBytes(&pixel, bytesPerRow: size * 4, from: MTLRegionMake2D(size / 2, size / 2, 1, 1), mipmapLevel: 0)
+        #expect(pixel >> 10 & 1023 > 1018)
+    }
+
     @Test func whatIsBrighterThanWhiteKeepsItsDetail() throws {
         let renderer = try #require(VideoRenderer(gpu: GPU.shared))
         // Left half white, right half snow beyond it.
