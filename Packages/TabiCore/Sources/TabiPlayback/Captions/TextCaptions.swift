@@ -53,6 +53,33 @@ enum CaptionText {
         return Overlay(image: image, rect: rect)
     }
 
+    /// The words of the cues in one sample of a WebVTT track, which is a row
+    /// of `vttc` boxes with the text in their `payl`.
+    static func cues(inWebVTTSample data: Data) -> [String] {
+        func boxes(_ data: Data) -> [(type: String, body: Data)] {
+            var result: [(String, Data)] = [], rest = data
+            while rest.count >= 8 {
+                let size = rest.prefix(4).reduce(0) { $0 << 8 | Int($1) }
+                guard size >= 8, size <= rest.count else { break }
+                result.append((String(decoding: rest.dropFirst(4).prefix(4), as: UTF8.self), rest.prefix(size).dropFirst(8)))
+                rest = rest.dropFirst(size)
+            }
+            return result
+        }
+        return boxes(data).filter { $0.type == "vttc" }.compactMap { cue in
+            guard let text = boxes(cue.body).first(where: { $0.type == "payl" }) else { return nil }
+            return plain(webVTT: String(decoding: text.body, as: UTF8.self))
+        }.filter { !$0.isEmpty }
+    }
+
+    /// Without tags for voices, rubies and colors. The reading in a ruby
+    /// goes with its tag, or it would follow the word it belongs over.
+    static func plain(webVTT text: String) -> String {
+        var text = text.replacing(/<rt[^>]*>.*?<\/rt>/.dotMatchesNewlines(), with: "").replacing(/<[^>]*>/, with: "")
+        for (name, character) in [("&lt;", "<"), ("&gt;", ">"), ("&nbsp;", "\u{A0}"), ("&lrm;", ""), ("&rlm;", ""), ("&amp;", "&")] { text = text.replacing(name, with: character) }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     /// The words of an ASS event line, without its nine fields and styling.
     static func plain(ass line: String) -> String {
         let fields = line.split(separator: ",", maxSplits: 8, omittingEmptySubsequences: false)

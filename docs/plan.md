@@ -33,8 +33,12 @@ HLS            -> AVPlayer (frame output) --------------/
 - AVPlayer handles HLS. When it cannot play a stream, FFmpeg
   takes over.
 - A master playlist that offers the MPEG-2 broadcast plays it through our
-  engine, for the ARIB captions and the second sound channel. After three
-  stalls in two minutes AVPlayer takes over with the other versions.
+  engine, for the ARIB captions and the second sound channel. When it fails
+  to start, or after three stalls, AVPlayer takes over with the other
+  versions for half an hour, or until the network changes.
+- A live playlist that goes away is asked for again for a minute.
+- WebVTT captions are read from their samples. As attributed strings they
+  make AVFoundation grow by 15 MB a minute.
 - Most of the work is audio/video sync, broken timestamps, reconnects and
   deinterlacing.
 

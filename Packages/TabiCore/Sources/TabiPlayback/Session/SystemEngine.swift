@@ -10,7 +10,10 @@ final class SystemEngine: NSObject, PlaybackEngine, AVPlayerItemLegibleOutputPus
     private let item: AVPlayerItem
     private let player: AVPlayer
     private let video: AVPlayerItemVideoOutput
-    private let legible = AVPlayerItemLegibleOutput()
+    /// WebVTT comes as it is. Turned into attributed strings, AVFoundation
+    /// keeps a picture of every caption for as long as the item lives, 20 MB
+    /// a minute with some channels.
+    private let legible = AVPlayerItemLegibleOutput(mediaSubtypesForNativeRepresentation: [NSNumber(value: kCMSubtitleFormatType_WebVTT)])
     private let frames = FrameQueue()
     private let captions = CaptionStore()
     private let startAt: TimeInterval
@@ -430,10 +433,19 @@ final class SystemEngine: NSObject, PlaybackEngine, AVPlayerItemLegibleOutputPus
     }
 
     func legibleOutput(_: AVPlayerItemLegibleOutput, didOutputAttributedStrings strings: [NSAttributedString],
-                       nativeSampleBuffers _: [Any], forItemTime itemTime: CMTime) {
+                       nativeSampleBuffers samples: [Any], forItemTime itemTime: CMTime) {
         let size = lock.withLock { pictureSize }
-        let text = strings.map(\.string).joined(separator: "\n")
-        let overlay = CaptionText.overlay(text, size: size)
-        captions.add(overlay.map { [$0] } ?? [], start: itemTime.seconds, end: .infinity, replaces: true)
+        var lines = strings.map(\.string), end = TimeInterval.infinity
+        for sample in samples {
+            guard CFGetTypeID(sample as CFTypeRef) == CMSampleBufferGetTypeID() else { continue }
+            let buffer = sample as! CMSampleBuffer
+            guard let data = try? CMSampleBufferGetDataBuffer(buffer)?.dataBytes() else { continue }
+            lines += CaptionText.cues(inWebVTTSample: data)
+            // The next caption replaces this one; without one it still ends.
+            let duration = CMSampleBufferGetDuration(buffer).seconds
+            if duration.isFinite, duration > 0 { end = itemTime.seconds + duration + 0.25 }
+        }
+        let overlay = CaptionText.overlay(lines.joined(separator: "\n"), size: size)
+        captions.add(overlay.map { [$0] } ?? [], start: itemTime.seconds, end: end, replaces: true)
     }
 }

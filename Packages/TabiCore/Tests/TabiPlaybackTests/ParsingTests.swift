@@ -42,6 +42,12 @@ import Testing
         #expect(Demuxer.mainService([phone, .other]) == 0 ..< 2)
         #expect(Demuxer.mainService([main, .other, main, .other]) == 0 ..< 4)
         #expect(Demuxer.mainService([.other]) == 0 ..< 1)
+
+        // A second sound that comes with the next programme is appended.
+        var settled: Int?
+        #expect(Demuxer.mainStreams([main, .other], settled: &settled) == [0, 1])
+        #expect(Demuxer.mainStreams([main, .other, .other, phone, .other], settled: &settled) == [0, 1, 2])
+        #expect(Demuxer.mainStreams([main, .other, .other, phone, .other, .other], settled: &settled) == [0, 1, 2, 5])
     }
 
     @Test func findsTheBroadcastInAMasterPlaylist() throws {
@@ -161,6 +167,19 @@ import Testing
 }
 
 @Suite struct CaptionStoreTests {
+    @Test func readsWebVTTSamples() {
+        func box(_ type: String, _ body: Data) -> Data {
+            let size = UInt32(body.count + 8)
+            return Data([24, 16, 8, 0].map { UInt8(truncatingIfNeeded: size >> $0) }) + Data(type.utf8) + body
+        }
+        func cue(_ text: String) -> Data { box("vttc", box("vsid", Data([0, 0, 0, 1])) + box("sttg", Data("line:5%".utf8)) + box("payl", Data(text.utf8))) }
+        let sample = cue("<v 花子>こんにちは &amp; <ruby>漢字<rt>かんじ</rt></ruby>") + cue("二行\n目")
+        #expect(CaptionText.cues(inWebVTTSample: sample) == ["こんにちは & 漢字", "二行\n目"])
+        #expect(CaptionText.cues(inWebVTTSample: box("vtte", Data())).isEmpty)
+        #expect(CaptionText.cues(inWebVTTSample: sample.prefix(20)).isEmpty)
+        #expect(CaptionText.cues(inWebVTTSample: Data([0, 0, 0, 0, 0, 0, 0, 0])).isEmpty)
+    }
+
     @Test func whatIsOverLeavesTheStore() throws {
         let store = CaptionStore(), overlay = try #require(CaptionText.overlay("字幕", size: CGSize(width: 1920, height: 1080)))
         for i in 0 ..< 20 { store.add([overlay], start: Double(i) * 2, end: .infinity, replaces: true) }
