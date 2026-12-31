@@ -5,8 +5,9 @@ final class PacketQueue: @unchecked Sendable {
     enum Item {
         case packet(MediaPacket)
         /// Everything before this belongs to an older position. Pictures
-        /// and sound before `from` are not meant to be seen.
-        case flush(from: TimeInterval)
+        /// and sound before `from` are not meant to be seen. `epoch` counts
+        /// the seeks, to tell late output of the old position apart.
+        case flush(from: TimeInterval, epoch: Int)
         case end
     }
 
@@ -45,9 +46,9 @@ final class PacketQueue: @unchecked Sendable {
     }
 
     /// Drops what is queued and tells the decoder to start over.
-    func flush(from time: TimeInterval) {
+    func flush(from time: TimeInterval, epoch: Int) {
         condition.withLock {
-            items = [.flush(from: time)]
+            items = [.flush(from: time, epoch: epoch)]
             head = 0
             _bytes = 0
             _lastEnd = nil
@@ -71,8 +72,12 @@ final class PacketQueue: @unchecked Sendable {
     func trim(before time: TimeInterval) {
         condition.withLock {
             while head < items.count {
-                guard case .packet(let packet)? = items[head], packet.dts + packet.duration < time else { return }
-                _bytes -= packet.size
+                switch items[head] {
+                case .packet(let packet)? where packet.dts + packet.duration < time: _bytes -= packet.size
+                // A track nobody hears has no decoder to reset.
+                case .flush: break
+                default: return
+                }
                 advance()
             }
         }

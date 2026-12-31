@@ -19,6 +19,10 @@ final class FaultServer: @unchecked Sendable {
         var stallAfter: Int?
         var sendsLength = false
         var acceptsRanges = false
+        /// Claims ranges but answers them with the whole body.
+        var ignoresRanges = false
+        /// Keeps the client waiting for the headers.
+        var delay: TimeInterval = 0
     }
 
     typealias Handler = @Sendable (_ connection: Int, _ path: String, _ headers: [String: String]) -> Script
@@ -80,7 +84,7 @@ final class FaultServer: @unchecked Sendable {
         var extra = ""
         if script.acceptsRanges {
             extra += "Accept-Ranges: bytes\r\n"
-            if let range = headers["range"], let from = Int(range.dropFirst("bytes=".count).prefix { $0.isNumber }) {
+            if !script.ignoresRanges, let range = headers["range"], let from = Int(range.dropFirst("bytes=".count).prefix { $0.isNumber }) {
                 script.start = from
                 status = 206
                 extra += "Content-Range: bytes \(from)-\(script.body.count - 1)/\(script.body.count)\r\n"
@@ -90,9 +94,11 @@ final class FaultServer: @unchecked Sendable {
         let head = "HTTP/1.1 \(status) X\r\nContent-Type: \(script.contentType)\r\nConnection: close\r\n\(extra)\r\n"
         // Notices the client hanging up.
         connection.receive(minimumIncompleteLength: 1, maximumLength: 1) { _, _, _, _ in connection.cancel() }
-        connection.send(content: Data(head.utf8), completion: .contentProcessed { [weak self] _ in
-            self?.pump(connection, script, sent: 0, began: ProcessInfo.processInfo.systemUptime)
-        })
+        queue.asyncAfter(deadline: .now() + script.delay) { [script, weak self] in
+            connection.send(content: Data(head.utf8), completion: .contentProcessed { _ in
+                self?.pump(connection, script, sent: 0, began: ProcessInfo.processInfo.systemUptime)
+            })
+        }
     }
 
     private func pump(_ connection: NWConnection, _ script: Script, sent: Int, began: TimeInterval) {

@@ -244,13 +244,11 @@ final class SystemEngine: NSObject, PlaybackEngine, AVPlayerItemLegibleOutputPus
     private func pictureLoop() {
         let processor = FrameProcessor()
         var lastTime = -TimeInterval.infinity
-        while true {
-            let (stopped, visible, settings) = lock.withLock { (isStopped, isVisible, self.settings) }
-            if stopped { return }
+        while !lock.withLock({ isStopped }) { autoreleasepool {
+            let (visible, settings) = lock.withLock { (isVisible, self.settings) }
             let now = CMClockGetTime(CMClockGetHostTimeClock()).seconds
             guard visible, let time = itemTime(now) else {
-                Thread.sleep(forTimeInterval: 0.02)
-                continue
+                return Thread.sleep(forTimeInterval: 0.02)
             }
             frames.dropLate(before: time - 0.3)
             if time < lastTime - 0.5 {
@@ -273,7 +271,7 @@ final class SystemEngine: NSObject, PlaybackEngine, AVPlayerItemLegibleOutputPus
                 break
             }
             if !took { Thread.sleep(forTimeInterval: 0.003) }
-        }
+        } }
     }
 
     private func take(_ buffer: CVPixelBuffer, at time: CMTime, _ processor: FrameProcessor) {
@@ -322,7 +320,7 @@ final class SystemEngine: NSObject, PlaybackEngine, AVPlayerItemLegibleOutputPus
     }
 
     private func updateState() {
-        let (paused, picture) = lock.withLock { (isPaused, hasPicture) }
+        let (paused, picture, state) = lock.withLock { (isPaused, hasPicture, self.state) }
         let now = ProcessInfo.processInfo.systemUptime
         switch player.timeControlStatus {
         case .playing:
@@ -343,7 +341,7 @@ final class SystemEngine: NSObject, PlaybackEngine, AVPlayerItemLegibleOutputPus
             let since = lock.withLock { () -> TimeInterval in
                 if waitingSince == nil {
                     waitingSince = now
-                    if state == .playing { stalls += 1 }
+                    if self.state == .playing { stalls += 1 }
                 }
                 return waitingSince!
             }

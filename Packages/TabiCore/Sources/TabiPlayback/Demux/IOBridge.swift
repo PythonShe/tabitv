@@ -10,6 +10,7 @@ final class IOBridge: @unchecked Sendable {
         private let lock = NSLock()
         private var readers: [ObjectIdentifier: HTTPByteReader] = [:]
         private var closed = false
+        private var _bytes: Int64 = 0
 
         func add(_ reader: HTTPByteReader) -> Bool {
             lock.withLock {
@@ -17,6 +18,18 @@ final class IOBridge: @unchecked Sendable {
                 return !closed
             }
         }
+
+        /// Connects a reader so that `closeAll` can interrupt it meanwhile.
+        func open(_ reader: HTTPByteReader) throws(StreamError) -> HTTPByteReader.Response {
+            guard add(reader) else { throw .cancelled }
+            do throws(StreamError) { return try reader.open() } catch {
+                remove(reader)
+                throw error
+            }
+        }
+
+        func count(_ bytes: Int) { lock.withLock { _bytes += Int64(bytes) } }
+        var bytes: Int64 { lock.withLock { _bytes } }
 
         func remove(_ reader: HTTPByteReader) {
             _ = lock.withLock { readers.removeValue(forKey: ObjectIdentifier(reader)) }
@@ -34,7 +47,7 @@ final class IOBridge: @unchecked Sendable {
 
     let reader: HTTPByteReader
     private(set) var context: UnsafeMutablePointer<AVIOContext>?
-    private(set) var lastError: StreamError?
+    var lastError: StreamError?
     private let pool: Pool
     private var offset: Int64 = 0
     private let length: Int64?
@@ -45,7 +58,10 @@ final class IOBridge: @unchecked Sendable {
     /// - Parameter reader: already opened.
     init?(reader: HTTPByteReader, response: HTTPByteReader.Response, pool: Pool, end: Int64? = nil,
           decryptor: CBCDecryptor? = nil) {
-        guard pool.add(reader) else { return nil }
+        guard pool.add(reader) else {
+            reader.close()
+            return nil
+        }
         self.reader = reader
         self.pool = pool
         self.end = end
@@ -67,6 +83,12 @@ final class IOBridge: @unchecked Sendable {
         context?.pointee.seekable = seekable ? Int32(AVIO_SEEKABLE_NORMAL) : 0
     }
 
+    func treatAsLive() {
+        reader.treat(as: .live)
+        context?.pointee.seekable = 0
+        context?.pointee.seek = nil
+    }
+
     func close() {
         reader.close()
         pool.remove(reader)
@@ -83,11 +105,15 @@ final class IOBridge: @unchecked Sendable {
             while true {
                 var wanted = count
                 if let end { wanted = min(wanted, Int(end - offset)) }
-                if wanted <= 0 { return TABI_ERROR_EOF }
+                if wanted <= 0 {
+                    let out = decryptor?.finish(into: buffer, capacity: count) ?? 0
+                    return out > 0 ? Int32(out) : TABI_ERROR_EOF
+                }
                 // Leave room for the block the decryptor may be holding.
                 if decryptor != nil { wanted = max(1, wanted - CBCDecryptor.blockSize) }
                 let n = try reader.read(into: buffer, count: wanted)
                 offset += Int64(n)
+                pool.count(n)
                 guard let decryptor else { return n == 0 ? TABI_ERROR_EOF : Int32(n) }
                 let out = n == 0 ? decryptor.finish(into: buffer, capacity: count)
                     : decryptor.update(buffer, count: n, capacity: count)

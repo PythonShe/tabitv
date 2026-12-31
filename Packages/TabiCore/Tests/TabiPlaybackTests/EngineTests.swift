@@ -163,7 +163,7 @@ import Testing
         let server = try await FaultServer { _, _, _ in .init(contentType: "video/mp4", body: body, sendsLength: true, acceptsRanges: true) }
         let w = Watcher(engine(server.url("/movie.mp4"), live: false, startAt: 12))
         defer { w.stop() }
-        #expect(await w.wait(4) { $0.states.contains(.playing) })
+        #expect(await w.wait(4) { $0.states.contains(.playing) && !$0.frames.isEmpty })
         #expect(abs((w.engine.duration ?? 0) - 30) < 0.2)
         let first = try #require(w.frames.first?.frame.pts)
         #expect(first >= 11.95 && first < 12.2, "resumed at \(first)")
@@ -200,7 +200,165 @@ import Testing
     }
 }
 
+/// What the first review of the engine found by reading.
+@Suite(.serialized) struct EngineRegressionTests {
+    private func engine(_ url: URL, live: Bool = true, startAt: TimeInterval = 0, limits: StreamEngine.Limits = .init()) -> StreamEngine {
+        var network = HTTPByteReader.Limits()
+        network.stall = 1.5
+        network.retry.delays = [0, 0.2, 0.4]
+        network.retry.giveUpAfter = 4
+        return StreamEngine(request: StreamRequest(url: url), isLive: live, startAt: startAt, limits: limits, network: network)
+    }
+
+    /// The language nobody listens to used to fill the buffer after a seek.
+    @Test func aSecondLanguageDoesNotStallAResumedMovie() async throws {
+        var limits = StreamEngine.Limits()
+        limits.bufferBytes = 1_500_000
+        limits.bufferSeconds = 4
+        let w = Watcher(engine(try Fixtures.bilingualMovie(), live: false, startAt: 3, limits: limits))
+        defer { w.stop() }
+        #expect(await w.wait(20) { $0.engine.position > 15 })
+        #expect(w.engine.stats.stalls == 0)
+        #expect(w.tracks.tracks.filter { $0.kind == .audio }.count == 2)
+    }
+
+    @Test func radioPlaysWithoutWaitingForAPicture() async throws {
+        let body = try Fixtures.radio(), rate = Double(body.count) / 20
+        let server = try await FaultServer { _, _, _ in .init(body: body, rate: rate, burst: Int(rate * 2)) }
+        let w = Watcher(engine(server.url()))
+        defer { w.stop() }
+        #expect(await w.wait(3) { $0.states.contains(.playing) })
+        #expect(await w.wait(6) { $0.engine.position > 3 })
+        #expect(w.engine.stats.stalls == 0)
+    }
+
+    @Test func aHiddenWindowStillPlaysAndThePictureReturnsInSync() async throws {
+        let body = try Fixtures.live(), rate = Double(body.count) / 40
+        let server = try await FaultServer { _, _, _ in .init(body: body, rate: rate, burst: Int(rate * 5)) }
+        let e = engine(server.url())
+        e.setVisible(false)
+        let w = Watcher(e)
+        defer { w.stop() }
+        #expect(await w.wait(3) { $0.states.contains(.playing) })
+        try await Task.sleep(for: .seconds(2))
+        #expect(w.frames.isEmpty)
+        e.setVisible(true)
+        #expect(await w.wait(1) { !$0.frames.isEmpty })
+        let first = try #require(w.frames.first?.frame.pts)
+        #expect(abs(first - w.engine.position) < 0.7, "picture at \(first), sound at \(w.engine.position)")
+    }
+
+    /// With a length and without: neither may make a live playlist a movie.
+    @Test(arguments: [true, false]) func liveHLSPlaysThroughOurOwnEngine(sendsLength: Bool) async throws {
+        let segments = try Fixtures.segments()
+        let began = ProcessInfo.processInfo.systemUptime
+        let server = try await FaultServer { _, path, _ in
+            if path.hasSuffix(".ts") { return .init(body: segments[Int(path.dropFirst().dropLast(3))! % segments.count], sendsLength: true) }
+            let first = Int((ProcessInfo.processInfo.systemUptime - began) / 2)
+            let list = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:3\n#EXT-X-MEDIA-SEQUENCE:\(first)\n"
+                + (first ..< first + 4).map { "#EXTINF:2.0,\n/\($0).ts\n" }.joined()
+            return .init(contentType: "application/vnd.apple.mpegurl", body: Data(list.utf8), sendsLength: sendsLength)
+        }
+        let w = Watcher(engine(server.url("/live.m3u8")))
+        defer { w.stop() }
+        #expect(await w.wait(5) { $0.states.contains(.playing) })
+        #expect(w.engine.isLive)
+        #expect(w.engine.duration == nil)
+        #expect(await w.wait(14) { $0.engine.position > 9 })
+        #expect(!w.states.contains { if case .failed = $0 { true } else { false } })
+    }
+
+    /// Some servers put file headers on endless streams.
+    @Test func aChannelThatLooksLikeAFileReconnectsAsAChannel() async throws {
+        let body = try Fixtures.live(), rate = Double(body.count) / 40
+        let server = try await FaultServer { n, _, headers in
+            #expect(headers["range"] == nil)
+            return .init(body: body, start: n == 1 ? 0 : Int(rate * 4) / 188 * 188, rate: rate, burst: Int(rate * 2),
+                         dropAfter: n == 1 ? Int(rate * 4) : nil, sendsLength: true, acceptsRanges: true, ignoresRanges: true)
+        }
+        let w = Watcher(engine(server.url()))
+        defer { w.stop() }
+        #expect(await w.wait(10) { $0.engine.position > 7 })
+        #expect(w.engine.isLive)
+        #expect(server.connections == 2)
+    }
+
+    /// Two fields come out of one picture; a seek between them used to leave
+    /// the second one at the head of the queue.
+    @Test func seekingBackInInterlacedVideoShowsTheNewPosition() async throws {
+        let w = Watcher(engine(try Fixtures.broadcast(), live: false))
+        defer { w.stop() }
+        #expect(await w.wait(5) { $0.engine.position > 4 })
+        for target in [1.0, 3, 0.5, 2.5, 0] {
+            w.engine.seek(to: target)
+            let ok = await w.wait(3) { w in w.frames.last.map { $0.frame.pts >= target && $0.frame.pts < target + 1 && w.engine.position > target + 0.3 } ?? false }
+            #expect(ok, "stuck at \(w.frames.last?.frame.pts ?? -1) after a seek to \(target)")
+        }
+    }
+
+    /// The network is gone for good but a buffered movie can still be moved
+    /// in, once the server is back.
+    @Test func seekingAfterAFailedReadRecovers() async throws {
+        let body = try Data(contentsOf: Fixtures.movie())
+        let server = try await FaultServer { n, _, _ in
+            n == 2 ? .init(status: 404)
+                : .init(contentType: "video/mp4", body: body, rate: 600_000, burst: 700_000, dropAfter: n == 1 ? 900_000 : nil, sendsLength: true, acceptsRanges: true)
+        }
+        var network = HTTPByteReader.Limits()
+        network.retry.delays = [0]
+        network.retry.giveUpAfter = 0
+        let w = Watcher(StreamEngine(request: StreamRequest(url: server.url("/movie.mp4")), isLive: false, network: network))
+        defer { w.stop() }
+        // The first connection drops, the retry fails, and what is buffered
+        // still plays.
+        #expect(await w.wait(5) { _ in server.connections == 2 })
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(w.states.last == .playing)
+        w.engine.seek(to: 20)
+        #expect(await w.wait(6) { $0.engine.position > 20.5 && $0.states.last == .playing })
+    }
+}
+
 @MainActor @Suite(.serialized) struct PlayerTests {
+    /// The connection being opened is closed too, also when our own engine
+    /// opens it.
+    @Test func leavingASlowChannelClosesItsConnection() async throws {
+        let body = try Fixtures.live(), rate = Double(body.count) / 40
+        let server = try await FaultServer { _, path, _ in .init(body: body, rate: rate, burst: Int(rate * 2), delay: path == "/slow" ? 2 : 0) }
+        let slow = StreamEngine(request: StreamRequest(url: server.url("/slow")), isLive: true)
+        slow.start { _ in }
+        try await Task.sleep(for: .milliseconds(300))
+        slow.stop()
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(server.openNow == 0)
+        let player = Player()
+        player.setVolume(0, muted: true)
+        player.play(.init(StreamRequest(url: server.url("/slow"))))
+        try await Task.sleep(for: .milliseconds(300))
+        player.play(.init(StreamRequest(url: server.url("/fast"))))
+        let deadline = Date(timeIntervalSinceNow: 3)
+        while player.state != .playing, Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(player.state == .playing)
+        #expect(server.mostOpen == 1)
+        #expect(server.openNow == 1)
+        await player.shutDown()
+    }
+
+    @Test func aProviderStillCountingTheLastConnectionIsAskedAgain() async throws {
+        let body = try Fixtures.live(), rate = Double(body.count) / 40
+        let server = try await FaultServer { n, _, _ in n == 2 ? .init(status: 403) : .init(body: body, rate: rate, burst: Int(rate * 2)) }
+        let player = Player()
+        player.setVolume(0, muted: true)
+        for path in ["/a", "/b"] {
+            player.play(.init(StreamRequest(url: server.url(path))))
+            let deadline = Date(timeIntervalSinceNow: 4)
+            while player.state != .playing, Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
+            #expect(player.state == .playing)
+        }
+        #expect(server.connections == 3)
+        await player.shutDown()
+    }
+
     @Test func changingChannelNeverOpensTwoConnections() async throws {
         let body = try Fixtures.live(), rate = Double(body.count) / 40
         let server = try await FaultServer { _, _, _ in .init(body: body, rate: rate, burst: Int(rate * 2)) }

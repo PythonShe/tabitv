@@ -77,12 +77,16 @@ public final class Player {
     public func stop() {
         generation += 1
         item = nil
-        opening?.cancel()
+        let previous = opening
+        previous?.cancel()
         opening = nil
         let old = engine
         engine = nil
         renderer.setSource(nil)
-        transport.async { old?.stop() }
+        transport.async {
+            previous?.close()
+            old?.stop()
+        }
         tracks = TrackSelection()
         setState(.idle)
     }
@@ -109,7 +113,16 @@ public final class Player {
 
     public var isPausedByUser: Bool { isPaused }
 
-    public func seek(to time: TimeInterval) { engine?.seek(to: max(0, time)) }
+    public func seek(to time: TimeInterval) {
+        guard var item else { return }
+        // An engine that failed or finished has let go of its connection.
+        if case .failed = state, item.kind != .live {
+            item.startAt = max(0, time)
+            play(item)
+        } else {
+            engine?.seek(to: max(0, time))
+        }
+    }
 
     public func selectAudio(_ id: Int, dualMono mode: MediaTrack.DualMono? = nil) {
         if tracks.audio != id { engine?.selectAudio(id) }
@@ -177,11 +190,13 @@ public final class Player {
             lock.withLock { self.reader = reader; return !cancelled }
         }
 
+        /// Interrupts the connecting; `close` waits for it to be over.
         func cancel() {
-            let reader = lock.withLock { cancelled = true; return self.reader }
-            // Off the main thread: closing waits for the connection to end.
-            DispatchQueue.global(qos: .userInitiated).async { reader?.close() }
+            lock.withLock { cancelled = true }
+            DispatchQueue.global(qos: .userInitiated).async { self.close() }
         }
+
+        func close() { lock.withLock { reader }?.close() }
 
         var isCancelled: Bool { lock.withLock { cancelled } }
     }
@@ -191,7 +206,8 @@ public final class Player {
     private func load(_ item: Item, preferring route: Route?) {
         generation += 1
         let current = generation
-        opening?.cancel()
+        let previous = opening
+        previous?.cancel()
         let opening = Opening()
         self.opening = opening
         let old = engine
@@ -199,9 +215,17 @@ public final class Player {
         renderer.setSource(nil)
         let subtitles = prefersSubtitles
         transport.async {
+            previous?.close()
             old?.stop()
             guard !opening.isCancelled else { return }
-            let result = Self.makeEngine(for: item, route: route, subtitles: subtitles, opening: opening)
+            var result = Self.makeEngine(for: item, route: route, subtitles: subtitles, opening: opening)
+            // A provider needs a moment to notice that the last connection is
+            // gone, and AVPlayer does not say when it closed its own.
+            for delay in [0.5, 1] where current > 1 {
+                guard case .failure(.denied) = result, !opening.isCancelled else { break }
+                Thread.sleep(forTimeInterval: delay)
+                result = Self.makeEngine(for: item, route: route, subtitles: subtitles, opening: opening)
+            }
             Task { @MainActor in
                 guard current == self.generation else {
                     if case .success(let engine) = result { self.transport.async { engine.stop() } }

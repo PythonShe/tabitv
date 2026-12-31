@@ -100,6 +100,7 @@ final class HTTPByteReader: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         retry.giveUpAfter = limits.openGiveUp
         defer { retry = limits.retry }
         while true {
+            if cancelled { throw .cancelled }
             startTask()
             if let failure = waitForResponse() {
                 stopTask()
@@ -107,6 +108,14 @@ final class HTTPByteReader: NSObject, URLSessionDataDelegate, @unchecked Sendabl
                 continue
             }
             return response!
+        }
+    }
+
+    /// Corrects a guess from the headers once the content is known.
+    func treat(as kind: Kind) {
+        condition.withLock {
+            self.kind = kind
+            decidesKind = false
         }
     }
 
@@ -163,6 +172,7 @@ final class HTTPByteReader: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         }
         guard response.acceptsRanges, offset >= 0, response.length.map({ offset <= $0 }) ?? true else { return false }
         stopTask()
+        guard !cancelled else { return false }
         clearBuffer()
         position = offset
         bodyEnded = offset == response.length
@@ -215,8 +225,13 @@ final class HTTPByteReader: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         task.resume()
     }
 
+    /// Waits until the connection is gone: a provider that allows one would
+    /// refuse the next.
     private func stopTask() {
-        task?.cancel()
+        guard let running = task else { return }
+        running.cancel()
+        let deadline = Date(timeIntervalSinceNow: 0.3)
+        while finishedTask !== running, condition.wait(until: deadline) {}
         task = nil
     }
 
@@ -251,7 +266,7 @@ final class HTTPByteReader: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         var last = error
         while true {
             stopTask()
-            guard wait(for: last) else { throw cancelled ? .cancelled : last }
+            guard wait(for: last), !cancelled else { throw cancelled ? .cancelled : last }
             startTask()
             guard let failure = waitForResponse() else { break }
             // Right after a drop a provider may still count the old
@@ -264,7 +279,9 @@ final class HTTPByteReader: NSObject, URLSessionDataDelegate, @unchecked Sendabl
 
     /// A body shorter than its declared length is a dropped connection.
     private var isAtEnd: Bool {
-        guard kind == .finite, bodyEnded, failure == nil else { return false }
+        guard bodyEnded, failure == nil else { return false }
+        // A file opened as a channel ends after exactly what it announced.
+        if kind == .live { return _reconnects == 0 && response?.length.map { position == $0 } ?? false }
         return response?.length.map { position >= $0 } ?? true
     }
 

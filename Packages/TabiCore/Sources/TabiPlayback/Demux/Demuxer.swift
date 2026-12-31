@@ -65,7 +65,7 @@ final class Demuxer: @unchecked Sendable {
     func cancel() { pool.closeAll() }
     func retryNow() { pool.retryNow() }
     var isReconnecting: Bool { pool.isReconnecting }
-    var bytesReceived: Int64 { main?.reader.bytesReceived ?? 0 }
+    var bytesReceived: Int64 { pool.bytes }
 
     // MARK: Opening
 
@@ -95,11 +95,20 @@ final class Demuxer: @unchecked Sendable {
                 (reader, response) = opened
             } else {
                 reader = HTTPByteReader(request: request, kind: wantsLive ? nil : .finite, limits: limits)
-                response = try reader.open()
+                response = try pool.open(reader)
             }
             guard let bridge = IOBridge(reader: reader, response: response, pool: pool) else { throw .cancelled }
             main = bridge
             context.pointee.pb = bridge.context
+            if wantsLive {
+                // Servers send lengths and range headers with endless
+                // streams too, and playlists without a length.
+                switch SourceSniffer.kind(of: try reader.peek(2048)) {
+                case .transportStream, .scrambled: bridge.treatAsLive()
+                case .hls: reader.treat(as: .finite)
+                case .webPage, .other: break
+                }
+            }
             // AVFMT_FLAG_CUSTOM_IO also stops the HLS demuxer from looking
             // for FFmpeg's own HTTP options on our streams.
             context.pointee.flags |= AVFMT_FLAG_CUSTOM_IO
@@ -125,7 +134,8 @@ final class Demuxer: @unchecked Sendable {
             throw error(for: status, fallback: .notAStream)
         }
         let name = String(cString: ready.pointee.iformat.pointee.name)
-        let live = wantsLive && (main?.reader.isLive ?? !request.url.isFileURL)
+        // Only a finished playlist has a length.
+        let live = wantsLive && (name == "hls" ? Self.duration(of: ready) == nil : main?.reader.isLive ?? !request.url.isFileURL)
         // MPEG-TS, HLS, MP4 and Matroska name their codecs up front and
         // everything else travels in the stream. Skipping the analysis is
         // what makes changing channel fast.
@@ -191,6 +201,10 @@ final class Demuxer: @unchecked Sendable {
     /// Moves to `time` in a finite source.
     func seek(to time: TimeInterval) -> Bool {
         guard let format, info.isSeekable else { return false }
+        // Errors stick to FFmpeg's reader, but a new position may work.
+        main?.lastError = nil
+        format.pointee.pb?.pointee.error = 0
+        format.pointee.pb?.pointee.eof_reached = 0
         let target = Int64((time + fileStart) * 1e6)
         let status = avformat_seek_file(format, -1, .min, target, target, 0)
         guard status >= 0 else { return false }
@@ -377,7 +391,7 @@ final class Demuxer: @unchecked Sendable {
         let reader = HTTPByteReader(request: StreamRequest(url: parsed, headers: request.headers), kind: .finite,
                                     startingAt: start, limits: limits)
         do throws(StreamError) {
-            let response = try reader.open()
+            let response = try pool.open(reader)
             guard let bridge = IOBridge(reader: reader, response: response, pool: pool, end: end.map { $0 - start },
                                         decryptor: decryptor), let io = bridge.context else { return TABI_ERROR_EXIT }
             nested[io] = bridge

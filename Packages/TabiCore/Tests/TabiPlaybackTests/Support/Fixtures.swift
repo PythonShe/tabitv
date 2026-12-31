@@ -46,6 +46,29 @@ enum Fixtures {
                                "-movflags", "+faststart"])
     }
 
+    static func radio() throws -> Data {
+        try Data(contentsOf: make("radio.ts", ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", "20", "-c:a", "aac", "-ac", "2", "-f", "mpegts"]))
+    }
+
+    static func bilingualMovie() throws -> URL {
+        try make("bilingual.mkv", ["-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24", "-f", "lavfi", "-i", "sine=frequency=300:sample_rate=48000",
+                                   "-f", "lavfi", "-i", "sine=frequency=600:sample_rate=48000", "-map", "0", "-map", "1", "-map", "2", "-t", "30",
+                                   "-c:v", "libx264", "-preset", "ultrafast", "-g", "48", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le"])
+    }
+
+    /// Two-second segments of the live stream.
+    static func segments() throws -> [Data] {
+        let whole = try make("live.ts", ts(seconds: 40))
+        let folder = directory.appending(path: "segments")
+        if !FileManager.default.fileExists(atPath: folder.path) {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            _ = try make("segments.m3u8", ["-i", whole.path, "-c", "copy", "-f", "hls", "-hls_time", "2", "-hls_list_size", "0",
+                                           "-hls_segment_filename", folder.appending(path: "%02d.ts").path])
+        }
+        return try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }.map { try Data(contentsOf: $0) }
+    }
+
     static func film24() throws -> URL { try raw("film24.nv12", rate: "24000/1001", filter: "null", frames: 24) }
     static func filmTelecined() throws -> URL {
         try raw("film60i.nv12", rate: "24000/1001", filter: "telecine=first_field=top:pattern=23", frames: 30)

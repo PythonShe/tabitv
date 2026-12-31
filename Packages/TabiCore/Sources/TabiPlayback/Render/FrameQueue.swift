@@ -6,6 +6,7 @@ final class FrameQueue: @unchecked Sendable {
     private var frames: [VideoFrame] = []
     private var shown: VideoFrame?
     private var generation = 0
+    private var epoch = 0
     private var closed = false
     private var lastQueued: TimeInterval?
     private var _capacity: Int
@@ -27,9 +28,13 @@ final class FrameQueue: @unchecked Sendable {
 
     /// Adds a picture, waiting for room. False when a flush or close made it
     /// obsolete meanwhile.
+    ///
+    /// - Parameter epoch: the seek the picture belongs to. One interlaced
+    ///   picture becomes two, and a flush between them must reject both.
     @discardableResult
-    func append(_ frame: VideoFrame) -> Bool {
+    func append(_ frame: VideoFrame, epoch: Int? = nil) -> Bool {
         condition.withLock {
+            if let epoch, epoch != self.epoch { return false }
             let started = generation
             while frames.count >= _capacity, !closed, generation == started { condition.wait() }
             guard !closed, generation == started else { return false }
@@ -82,8 +87,9 @@ final class FrameQueue: @unchecked Sendable {
         }
     }
 
-    func flush() {
+    func flush(epoch: Int? = nil) {
         condition.withLock {
+            if let epoch { self.epoch = epoch }
             frames.removeAll()
             generation += 1
             shown = nil

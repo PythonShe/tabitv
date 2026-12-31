@@ -52,6 +52,12 @@ final class StreamEngine: PlaybackEngine, @unchecked Sendable {
     private var _stats = PlaybackStats()
     private var audioDecodedEnd: TimeInterval?
     private var audioStart: TimeInterval?
+    /// Where decoded media begins, to measure the buffer before the clock
+    /// runs: the picture decides, or the sound when there is none.
+    private var firstSound: TimeInterval?
+    private var firstHidden: TimeInterval?
+    private var hasGivenUpOnPicture = false
+    private var epoch = 0
     private var startTime: TimeInterval?
     private var videoFinished = false
     private var audioFinished = false
@@ -212,27 +218,28 @@ final class StreamEngine: PlaybackEngine, @unchecked Sendable {
             }
             take(demuxer.tracks)
             if startAt > 0, info.isSeekable { performSeek(startAt) }
-            while !stopped {
-                if let target = lock.withLock({ seekTarget }) {
-                    performSeek(target)
-                    continue
-                }
-                if lock.withLock({ hasReachedEnd }) || isFull() {
-                    Thread.sleep(forTimeInterval: 0.02)
-                    continue
-                }
-                switch try demuxer.next() {
-                case .packet(let packet): queue(for: packet.track)?.append(packet)
-                case .tracks(let tracks): take(tracks)
-                case .end: finishReading()
+        } catch {
+            if error != .cancelled { setState(.failed(error)) }
+            return
+        }
+        while !stopped {
+            autoreleasepool {
+                if let target = lock.withLock({ seekTarget }) { return performSeek(target) }
+                if lock.withLock({ hasReachedEnd }) || isFull() { return Thread.sleep(forTimeInterval: 0.02) }
+                do throws(StreamError) {
+                    switch try demuxer.next() {
+                    case .packet(let packet): queue(for: packet.track)?.append(packet)
+                    case .tracks(let tracks): take(tracks)
+                    case .end: finishReading()
+                    }
+                } catch {
+                    // What is buffered still plays, and the timer reports the
+                    // failure when it runs out. Until then a seek may help.
+                    if error == .cancelled { return lock.withLock { hasReachedEnd = true } }
+                    lock.withLock { failure = error }
+                    finishReading()
                 }
             }
-        } catch {
-            guard error != .cancelled, !stopped else { return }
-            // What is already buffered still plays; the timer reports the
-            // failure when it runs out.
-            let neverOpened = lock.withLock { failure = error; return info == nil }
-            if neverOpened { setState(.failed(error)) } else { finishReading() }
         }
     }
 
@@ -256,17 +263,22 @@ final class StreamEngine: PlaybackEngine, @unchecked Sendable {
             lock.withLock { seekTarget = nil }
             return
         }
+        let epoch = lock.withLock { self.epoch += 1; return self.epoch }
+        // First, or a picture of the new position could be thrown away.
+        frames.flush(epoch: epoch)
         lock.withLock {
             isRunning = false
+            failure = nil
             hasReachedEnd = false
             videoFinished = false
             audioFinished = false
             audioDecodedEnd = nil
-            audioStart = nil
+            audioStart = target
+            firstSound = nil
+            firstHidden = nil
             startTime = target
-            queues.values.forEach { $0.flush(from: target) }
+            queues.values.forEach { $0.flush(from: target, epoch: epoch) }
         }
-        frames.flush()
         output.flush()
         output.setRate(0, time: target)
         captions.clear()
@@ -307,17 +319,17 @@ final class StreamEngine: PlaybackEngine, @unchecked Sendable {
         let processor = FrameProcessor()
         var current: Int?
         var skipBefore = -TimeInterval.infinity
-        while !stopped {
+        var epoch = 0
+        while !stopped { autoreleasepool {
             let (id, queue, settings, visible) = lock.withLock { (videoTrack, videoTrack.flatMap { queues[$0] }, self.settings, isVisible) }
             guard let id, let queue else {
-                Thread.sleep(forTimeInterval: 0.02)
-                continue
+                return Thread.sleep(forTimeInterval: 0.02)
             }
             if id != current {
                 current = id
                 decoder.flush()
             }
-            guard let item = queue.next(timeout: 0.05) else { continue }
+            guard let item = queue.next(timeout: 0.05) else { return }
             processor.settings = settings
             decoder.assumesHDColor = lock.withLock { info?.isISDB ?? false }
 
@@ -334,11 +346,12 @@ final class StreamEngine: PlaybackEngine, @unchecked Sendable {
                     _stats.isHardware = decoder.decodesInHardware
                 }
                 // Pictures nobody will see are not worth filtering.
+                if !visible { return waitHidden(frame, epoch) }
                 let running = lock.withLock { isRunning }
-                if !visible || (running && frame.pts < output.time - 0.3) { return }
+                if running, frame.pts < output.time - 0.3 { return }
                 processor.process(frame) { picture in
                     let start = ProcessInfo.processInfo.systemUptime
-                    frames.append(picture)
+                    frames.append(picture, epoch: epoch)
                     processor.noteWaiting(ProcessInfo.processInfo.systemUptime - start)
                 }
                 lock.withLock {
@@ -349,28 +362,38 @@ final class StreamEngine: PlaybackEngine, @unchecked Sendable {
 
             switch item {
             case .packet(let packet):
-                do { try decoder.decode(packet, output: handle) } catch { fail(error); return }
-            case .flush(let from):
+                do throws(StreamError) { try decoder.decode(packet, output: handle) } catch { fail(error) }
+            case .flush(let from, let new):
+                epoch = new
                 decoder.flush()
                 processor.reset()
                 skipBefore = from - 0.001
             case .end:
                 try? decoder.decode(nil, output: handle)
-                processor.finish { frames.append($0) }
+                processor.finish { frames.append($0, epoch: epoch) }
                 lock.withLock { videoFinished = true }
             }
+        } }
+    }
+
+    /// Keeps the decoder in step with the sound while nobody watches, so
+    /// that the picture is there at once when the window comes back.
+    private func waitHidden(_ frame: VideoFrame, _ epoch: Int) {
+        lock.withLock { if firstHidden == nil { firstHidden = frame.pts } }
+        while !stopped, lock.withLock({ !isVisible && self.epoch == epoch && seekTarget == nil }) {
+            if lock.withLock({ startTime }) != nil, frame.pts <= output.time + 0.2 { return }
+            Thread.sleep(forTimeInterval: 0.02)
         }
     }
 
     private func audioLoop() {
         var decoder = AudioDecoder()
         var current: Int?
-        while !stopped {
+        while !stopped { autoreleasepool {
             let (id, queue, mode) = lock.withLock { (selection.audio, selection.audio.flatMap { queues[$0] }, selection.dualMono) }
             guard let id, let queue else {
                 if current != nil { output.flush(); current = nil }
-                Thread.sleep(forTimeInterval: 0.02)
-                continue
+                return Thread.sleep(forTimeInterval: 0.02)
             }
             let switched = current != nil && (current != id || decoder.dualMono != mode)
             if switched {
@@ -380,32 +403,35 @@ final class StreamEngine: PlaybackEngine, @unchecked Sendable {
             }
             current = id
             decoder.dualMono = mode
-            guard let item = queue.next(timeout: 0.05) else { continue }
+            guard let item = queue.next(timeout: 0.05) else { return }
             switch item {
             case .packet(let packet):
                 // A broken packet is a click, not a reason to stop.
                 try? decoder.decode(packet) { play($0, track: id) }
-            case .flush(let from):
+            case .flush(let from, _):
                 decoder.flush()
                 lock.withLock { audioStart = from }
             case .end:
                 try? decoder.decode(nil) { play($0, track: id) }
                 lock.withLock { audioFinished = true }
             }
-        }
+        } }
     }
 
     private func play(_ chunk: AudioChunk, track: Int) {
         let end = chunk.pts + chunk.duration
         if chunk.isDualMono { noteDualMono(track) }
         while !stopped {
-            let (running, start, first, selected) = lock.withLock { (isRunning, startTime, audioDecodedEnd == nil, selection.audio) }
+            let (running, start, selected) = lock.withLock { () -> (Bool, TimeInterval, Int?) in
+                if firstSound == nil { firstSound = chunk.pts }
+                return (isRunning, startTime == nil ? firstSound! : output.time, selection.audio)
+            }
             guard selected == track, !hasPendingSeek else { return }
             if let floor = lock.withLock({ audioStart }), end <= floor { return }
             if running {
                 if end < output.time { return }
                 if chunk.pts < output.time + limits.audioAhead { break }
-            } else if first || chunk.pts < (start ?? lock.withLock { audioDecodedEnd ?? 0 }) + limits.audioAhead {
+            } else if chunk.pts < start + limits.audioAhead {
                 break
             }
             Thread.sleep(forTimeInterval: 0.01)
@@ -430,13 +456,17 @@ final class StreamEngine: PlaybackEngine, @unchecked Sendable {
 
     private func bufferedLocked() -> TimeInterval {
         let now = isRunning || startTime != nil ? output.time : nil
+        let begin = expectsPicture ? frames.firstTime : firstSound ?? firstHidden
         let ends = [videoTrack, selection.audio].compactMap { $0.flatMap { queues[$0]?.lastEnd } }
         guard let first = ends.min(), let last = ends.max() else { return 0 }
         // A track that stopped sending does not hold the other one back.
         let end = last - first > 3 ? last : first
-        let from = now ?? frames.firstTime ?? end
+        let from = now ?? begin ?? end
         return max(0, end - from)
     }
+
+    /// Whether starting waits for a picture (`lock` held).
+    private var expectsPicture: Bool { videoTrack != nil && isVisible && !hasGivenUpOnPicture }
 
     private func tick() {
         guard !stopped else { return }
@@ -444,8 +474,12 @@ final class StreamEngine: PlaybackEngine, @unchecked Sendable {
         trimUnheard()
         updateBitrate(now)
 
-        let (running, paused, ended, buffered, threshold, hasVideo) = lock.withLock {
-            (isRunning, isPaused, hasReachedEnd, bufferedLocked(), policy.resumeThreshold, videoTrack != nil && isVisible)
+        let (running, paused, ended, buffered, threshold, needsPicture) = lock.withLock { () -> (Bool, Bool, Bool, TimeInterval, TimeInterval, Bool) in
+            // Scrambled or broken video: better sound alone than nothing.
+            if !isRunning, frames.firstTime == nil, let firstSound, let end = selection.audio.flatMap({ queues[$0]?.lastEnd }), end - firstSound > 6 {
+                hasGivenUpOnPicture = true
+            } else if frames.firstTime != nil { hasGivenUpOnPicture = false }
+            return (isRunning, isPaused, hasReachedEnd, bufferedLocked(), policy.resumeThreshold, expectsPicture)
         }
         if hasPendingSeek { return }
 
@@ -470,7 +504,7 @@ final class StreamEngine: PlaybackEngine, @unchecked Sendable {
             if lock.withLock({ startTime }) != nil { setState(.paused) }
         } else if lock.withLock({ info }) != nil {
             let picture = frames.firstTime
-            let ready = !hasVideo || picture != nil || lock.withLock { videoFinished }
+            let ready = !needsPicture || picture != nil || lock.withLock { videoFinished }
             if ready, buffered >= threshold || ended {
                 if ended, isPlayedOut(), picture == nil { finish() } else { startClock(firstPicture: picture) }
             } else if lock.withLock({ startTime }) != nil {
@@ -489,13 +523,13 @@ final class StreamEngine: PlaybackEngine, @unchecked Sendable {
                 // After lost data the next pictures may start later than the
                 // clock stood. Jump instead of showing a frozen picture.
                 let now = output.time
-                let next = [firstPicture, audio].compactMap(\.self).min() ?? now
-                self.startTime = max(startTime, next > now + 0.5 ? next : now)
+                let hasSound = audio.map { $0 > now + 0.1 } ?? false
+                self.startTime = max(startTime, firstPicture.map { !hasSound && $0 > now + 0.5 ? $0 : now } ?? now)
                 return self.startTime
             }
             // Sound before the first picture is dropped: channels appear with
             // picture and sound together.
-            startTime = firstPicture ?? audioDecodedEnd.map { $0 - 0.1 }
+            startTime = firstPicture ?? firstSound ?? firstHidden
             return startTime
         }
         guard let begin else { return }
