@@ -18,6 +18,8 @@ final class SystemEngine: NSObject, PlaybackEngine, AVPlayerItemLegibleOutputPus
     private let captions = CaptionStore()
     private let startAt: TimeInterval
     private let wantsLive: Bool
+    private let lossPatience: TimeInterval
+    private let hadPicture: Bool
     private let queue = DispatchQueue(label: "tabitv.system-engine", qos: .userInteractive)
     private let lock = NSLock()
     private var timer: (any DispatchSourceTimer)?
@@ -40,6 +42,7 @@ final class SystemEngine: NSObject, PlaybackEngine, AVPlayerItemLegibleOutputPus
     private var stalls = 0
     private var waitingSince: TimeInterval?
     private var playingBlindSince: TimeInterval?
+    private var pictureMissingSince: TimeInterval?
     private var width = 0, height = 0
     private var stages: [String] = []
 
@@ -53,8 +56,11 @@ final class SystemEngine: NSObject, PlaybackEngine, AVPlayerItemLegibleOutputPus
     /// A picture that has a size but does not arrive never will.
     private static let picturePatience: TimeInterval = 1.5
 
-    init(request: StreamRequest, isLive: Bool, startAt: TimeInterval = 0, prefersSubtitles: Bool = false) {
+    init(request: StreamRequest, isLive: Bool, startAt: TimeInterval = 0, prefersSubtitles: Bool = false,
+         lossPatience: TimeInterval = .infinity, hadPicture: Bool = false) {
         self.prefersSubtitles = prefersSubtitles
+        self.lossPatience = lossPatience
+        self.hadPicture = hadPicture
         var headers = request.headers
         if headers["User-Agent"] == nil { headers["User-Agent"] = StreamRequest.defaultUserAgent }
         asset = AVURLAsset(url: request.url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
@@ -98,7 +104,10 @@ final class SystemEngine: NSObject, PlaybackEngine, AVPlayerItemLegibleOutputPus
         let center = NotificationCenter.default
         tokens = [
             center.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: nil) { [weak self] _ in
-                self?.setState(.ended)
+                guard let self else { return }
+                // Failed requests can look like the end to AVPlayer.
+                if let duration, duration - position > 10, lossPatience < .infinity { return send(.derailed) }
+                setState(.ended)
             },
             center.addObserver(forName: AVPlayerItem.failedToPlayToEndTimeNotification, object: item, queue: nil) { [weak self] note in
                 let error = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? any Error
@@ -132,12 +141,13 @@ final class SystemEngine: NSObject, PlaybackEngine, AVPlayerItemLegibleOutputPus
     }
 
     func setPaused(_ paused: Bool) {
-        lock.withLock { isPaused = paused }
+        lock.withLock { isPaused = paused; pictureMissingSince = nil }
         if paused { player.pause() } else { player.play() }
         queue.async { self.updateState() }
     }
 
     func seek(to time: TimeInterval) {
+        lock.withLock { pictureMissingSince = nil }
         player.seek(to: CMTime(seconds: time, preferredTimescale: 600), toleranceBefore: .zero,
                     toleranceAfter: CMTime(seconds: 0.5, preferredTimescale: 600))
         captions.clear()
@@ -176,7 +186,7 @@ final class SystemEngine: NSObject, PlaybackEngine, AVPlayerItemLegibleOutputPus
 
     func setSettings(_ settings: FrameProcessor.Settings) { lock.withLock { self.settings = settings } }
     func repeatPicture() { frames.repeatShown() }
-    func setVisible(_ visible: Bool) { lock.withLock { isVisible = visible } }
+    func setVisible(_ visible: Bool) { lock.withLock { isVisible = visible; pictureMissingSince = nil } }
     func networkCameBack() {
         guard lock.withLock({ !isPaused && !isStopped }) else { return }
         player.play()
@@ -300,7 +310,7 @@ final class SystemEngine: NSObject, PlaybackEngine, AVPlayerItemLegibleOutputPus
             displayAspect: shape, color: ColorInfo(pixelBuffer: buffer)
         )
         sizeChanged(size)
-        lock.withLock { self.width = width; self.height = height; hasPicture = true }
+        lock.withLock { self.width = width; self.height = height; hasPicture = true; pictureMissingSince = nil }
         processor.process(frame) { picture in
             let start = ProcessInfo.processInfo.systemUptime
             frames.append(picture)
@@ -344,12 +354,24 @@ final class SystemEngine: NSObject, PlaybackEngine, AVPlayerItemLegibleOutputPus
             // Sound without its picture is not playing yet.
             if blindSince == nil || picture { setState(.playing) }
             if let blindSince, now - blindSince > Self.picturePatience { setState(.failed(.unsupported)) }
+            // After failed requests AVPlayer may take a channel's version for
+            // radio, and stays there a minute and a half after the network is
+            // well again.
+            let isLost = lock.withLock { () -> Bool in
+                guard isVisible, hasPicture || hadPicture else { return false }
+                pictureMissingSince = pictureMissingSince ?? now
+                guard now - pictureMissingSince! > lossPatience else { return false }
+                pictureMissingSince = .infinity
+                return true
+            }
+            if isLost { send(.derailed) }
         case .paused:
             if paused, item.status == .readyToPlay { setState(.paused) }
             // A stall under some conditions leaves AVPlayer paused.
             else if !paused, item.status == .readyToPlay, state != .ended { player.play() }
         case .waitingToPlayAtSpecifiedRate:
             let since = lock.withLock { () -> TimeInterval in
+                pictureMissingSince = nil
                 if waitingSince == nil {
                     waitingSince = now
                     if self.state == .playing { stalls += 1 }

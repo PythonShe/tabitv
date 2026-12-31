@@ -54,6 +54,8 @@ public final class Player {
     private var needsOwnEngine: Set<URL> = []
     /// Broadcasts the line could not carry a moment ago; AVPlayer adapts.
     private var needsSystemEngine: [URL: Date] = [:]
+    /// How often AVPlayer lost its way, and when it last did.
+    private var losses: (count: Int, last: Date) = (0, .distantPast)
     /// Closing a connection and opening the next happen here, in order.
     private let transport = DispatchQueue(label: "tabitv.transport", qos: .userInitiated)
     private let monitor = NWPathMonitor()
@@ -72,6 +74,7 @@ public final class Player {
     // MARK: Control
 
     public func play(_ item: Item, paused: Bool = false) {
+        if item.request.url != self.item?.request.url { losses = (0, .distantPast) }
         self.item = item
         isPaused = paused
         tracks = TrackSelection()
@@ -241,18 +244,18 @@ public final class Player {
         let old = engine
         engine = nil
         show(nil)
-        let subtitles = prefersSubtitles
+        let subtitles = prefersSubtitles, losses = losses.count
         transport.async {
             previous?.close()
             old?.stop()
             guard !opening.isCancelled else { return }
-            var result = Self.makeEngine(for: item, route: route, subtitles: subtitles, opening: opening)
+            var result = Self.makeEngine(for: item, route: route, subtitles: subtitles, losses: losses, opening: opening)
             // A provider needs a moment to notice that the last connection is
             // gone, and AVPlayer does not say when it closed its own.
             for delay in [0.5, 1] where current > 1 {
                 guard case .failure(.denied) = result, !opening.isCancelled else { break }
                 Thread.sleep(forTimeInterval: delay)
-                result = Self.makeEngine(for: item, route: route, subtitles: subtitles, opening: opening)
+                result = Self.makeEngine(for: item, route: route, subtitles: subtitles, losses: losses, opening: opening)
             }
             Task { @MainActor in
                 guard current == self.generation else {
@@ -267,13 +270,17 @@ public final class Player {
         }
     }
 
-    private nonisolated static func makeEngine(for item: Item, route: Route?, subtitles: Bool,
+    private nonisolated static func makeEngine(for item: Item, route: Route?, subtitles: Bool, losses: Int,
                                                opening: Opening) -> Result<any PlaybackEngine, StreamError> {
         let request = item.request, isLive = item.kind == .live
         func stream(_ opened: (reader: HTTPByteReader, response: HTTPByteReader.Response)? = nil) -> any PlaybackEngine {
             StreamEngine(request: request, isLive: isLive, startAt: item.startAt, prefersSubtitles: subtitles, opened: opened)
         }
-        func system() -> any PlaybackEngine { SystemEngine(request: request, isLive: isLive, startAt: item.startAt, prefersSubtitles: subtitles) }
+        func system() -> any PlaybackEngine {
+            // Every attempt interrupts the sound, so they get rarer and stop.
+            SystemEngine(request: request, isLive: isLive, startAt: item.startAt, prefersSubtitles: subtitles,
+                         lossPatience: losses < 3 ? 6 * pow(2, Double(losses)) : .infinity, hadPicture: losses > 0)
+        }
         if route == .system { return .success(system()) }
         guard route == nil, ["http", "https"].contains(request.url.scheme?.lowercased()) else { return .success(stream()) }
         let reader = HTTPByteReader(request: request, kind: isLive ? nil : .finite)
@@ -341,6 +348,7 @@ public final class Player {
             aspect = value
             feed?.setAspect(value)
             onEvent?(.aspect(value))
+        case .derailed: rerail()
         }
     }
 
@@ -369,6 +377,15 @@ public final class Player {
         setState(.buffering(reconnecting: true))
         load(item, preferring: .system)
         return true
+    }
+
+    private func rerail() {
+        guard var item else { return }
+        // Two calm minutes make it a new problem.
+        losses = (losses.last.timeIntervalSinceNow < -120 ? 1 : losses.count + 1, .now)
+        if item.kind != .live { item.startAt = position }
+        setState(.buffering(reconnecting: true))
+        load(item, preferring: .system)
     }
 
     private func setState(_ new: PlaybackState) {

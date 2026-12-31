@@ -36,6 +36,9 @@ HLS            -> AVPlayer (frame output) --------------/
   engine, for the ARIB captions and the second sound channel. When it fails
   to start, or after three stalls, AVPlayer takes over with the other
   versions for half an hour, or until the network changes.
+- After failed requests AVPlayer can stay on a channel's sound-only version for
+  a minute and a half, or call the middle of a film its end. The player then
+  reconnects after 6, 12 and 24 seconds, and leaves it alone after that.
 - A live playlist that goes away or stops moving is opened again for a
   minute, longer with long segments, before the channel counts as over.
 - After waking, a connection that stays silent for a second is replaced.

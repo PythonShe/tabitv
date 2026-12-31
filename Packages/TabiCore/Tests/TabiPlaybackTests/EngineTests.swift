@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import TabiPlayback
 
@@ -566,6 +567,56 @@ import Testing
         #expect(player.state == .playing)
         #expect(player.stats.engine == (works ? "FFmpeg" : "AVPlayer"))
         #expect(player.stats.height == (works ? 1080 : 360))
+        await player.shutDown()
+    }
+
+    /// Channels offer their sound alone for bad moments. AVPlayer takes it
+    /// when requests fail, and keeps it long after they work again.
+    /// To a film the same looks like its end.
+    @Test(arguments: [true, false]) func thePictureComesBackAfterTheNetworkDoes(isLive: Bool) async throws {
+        let folder = Fixtures.directory, type = "application/vnd.apple.mpegurl"
+        let hls = ["-f", "hls", "-hls_time", "2", "-hls_list_size", "0", "-hls_segment_filename"]
+        let source = try Fixtures.make("live.ts", Fixtures.ts(seconds: 40)).path
+        let video = try Data(contentsOf: Fixtures.make("pv.m3u8", ["-i", source, "-c", "copy"] + hls + [folder.appending(path: "pv%d.ts").path]))
+        let sound = try Data(contentsOf: Fixtures.make("ps.m3u8", ["-i", source, "-vn", "-c", "copy"] + hls + [folder.appending(path: "ps%d.ts").path]))
+        let master = Data("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,CODECS=\"avc1.42c01e,mp4a.40.2\",RESOLUTION=640x360\npv.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=200000,CODECS=\"mp4a.40.2\"\nps.m3u8\n".utf8)
+        let tookSound = Mutex(false), begin = Date()
+        // Two seconds a segment, three behind the newest to start with.
+        @Sendable func list(_ all: Data) -> Data {
+            guard isLive else { return all }
+            let segments = String(decoding: all, as: UTF8.self).components(separatedBy: "#EXTINF:").dropFirst().map { "#EXTINF:" + $0.replacing("#EXT-X-ENDLIST", with: "") }
+            let first = min(segments.count - 5, Int(-begin.timeIntervalSinceNow / 2))
+            return Data(("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:3\n#EXT-X-MEDIA-SEQUENCE:\(first)\n" + segments[first ..< first + 5].joined()).utf8)
+        }
+        let server = try await FaultServer { _, path, _ in
+            switch path {
+            case "/master.m3u8": return .init(contentType: type, body: master, sendsLength: true)
+            case "/pv.m3u8": return .init(contentType: type, body: list(video), sendsLength: true)
+            case "/ps.m3u8": return .init(contentType: type, body: list(sound), sendsLength: true)
+            default:
+                let index = Int(path.dropFirst(3).dropLast(3)) ?? 0
+                if path.hasPrefix("/ps"), index > 5 { tookSound.withLock { $0 = true } }
+                if path.hasPrefix("/pv"), index > 4, !tookSound.withLock({ $0 }) { return .init(status: 503) }
+                return .init(body: (try? Data(contentsOf: folder.appending(path: String(path.dropFirst())))) ?? Data(), sendsLength: true)
+            }
+        }
+        let player = Player()
+        player.setVolume(0, muted: true)
+        player.play(.init(StreamRequest(url: server.url("/master.m3u8")), kind: isLive ? .live : .recording))
+        let deadline = Date(timeIntervalSinceNow: 34)
+        // The picture is lost at 10 seconds.
+        var isLost = false, seen: [TimeInterval] = []
+        player.onEvent = { if case .state(.buffering(reconnecting: true)) = $0 { isLost = true } }
+        while seen.count < 30, Date() < deadline {
+            let frame = player.frameSource?.nextFrame(hostTime: CFTimeInterval(DispatchTime.now().uptimeNanoseconds) / 1e9, halfRefresh: 0.004)
+            if isLost, let frame { seen.append(frame.pts) }
+            try await Task.sleep(for: .milliseconds(8))
+        }
+        #expect(tookSound.withLock { $0 })
+        #expect(player.state == .playing && player.stats.engine == "AVPlayer")
+        #expect(seen.count >= 30)
+        // A film goes on where it was, not from the start.
+        #expect(isLive || seen.allSatisfy { $0 > 9 })
         await player.shutDown()
     }
 

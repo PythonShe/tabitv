@@ -28,7 +28,7 @@ final class Watcher: @unchecked Sendable {
                 switch event {
                 case .state(let state): self._states.append((now, state))
                 case .tracks(let tracks): self._tracks = tracks
-                case .aspect: break
+                case .aspect, .derailed: break
                 }
             }
         }
