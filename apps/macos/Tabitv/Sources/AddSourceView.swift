@@ -159,7 +159,9 @@ final class AddSourceView: NSView, NSTextFieldDelegate {
             let found = try await SourceDetector().detect(text, username: name, password: secret)
             try Task.checkCancellation()
             switch found {
-            case .source(let source): try await save(source)
+            case .source(let source):
+                try await save([source])
+                onDone?()
             case .needsLogin:
                 needsLogin = true
                 window?.makeFirstResponder(user)
@@ -182,12 +184,21 @@ final class AddSourceView: NSView, NSTextFieldDelegate {
         updateButtons()
     }
 
-    private func save(_ source: Source) async throws {
-        let added = try await session.catalog.add(source)
-        let refresher = session.refresher
+    private func save(_ sources: [Source]) async throws {
+        let catalog = session.catalog, refresher = session.refresher
+        var added: [Source] = []
+        do {
+            for source in sources { added.append(try await catalog.add(source)) }
+            try Task.checkCancellation()
+        } catch {
+            // Given up while it was being written. What is cancelled cannot
+            // write, so something else takes it back.
+            let ids = added.map(\.id)
+            await Task { for id in ids { try? await catalog.remove(source: id) } }.value
+            throw error
+        }
         // The list fills while it loads; there is nothing to wait for here.
-        Task { try? await refresher.refresh(added.id) }
-        onDone?()
+        for source in added { Task { try? await refresher.refresh(source.id) } }
     }
 
     @objc private func close() {
@@ -202,15 +213,23 @@ final class AddSourceView: NSView, NSTextFieldDelegate {
         panel.allowedContentTypes = [.m3uPlaylist, .text, .gzip]
         panel.allowsMultipleSelection = false
         guard let window else { return }
-        panel.beginSheetModal(for: window) { [weak self] answer in if answer == .OK, let url = panel.url { self?.take(file: url) } }
+        panel.beginSheetModal(for: window) { [weak self] answer in if answer == .OK, let url = panel.url { self?.take(files: [url]) } }
     }
 
-    func take(file url: URL) {
+    func take(files: [URL]) {
         check(orFail: .notFound) { [self] in
-            guard try await SourceDetector.isPlaylist(file: url) else { throw CatalogError.notAPlaylist }
-            let bookmark = try await Self.bookmark(url)
-            try Task.checkCancellation()
-            try await save(Source(kind: .file, name: url.deletingPathExtension().lastPathComponent, url: "", bookmark: bookmark))
+            var sources: [Source] = [], problem: (any Error)?
+            for url in files {
+                do {
+                    guard try await SourceDetector.isPlaylist(file: url) else { throw CatalogError.notAPlaylist }
+                    sources.append(Source(kind: .file, name: url.deletingPathExtension().lastPathComponent, url: "", bookmark: try await Self.bookmark(url)))
+                } catch { problem = problem ?? error }
+                try Task.checkCancellation()
+            }
+            try await save(sources)
+            // One bad file does not keep the others out.
+            if let problem { throw problem }
+            onDone?()
         }
     }
 
@@ -238,8 +257,8 @@ final class AddSourceView: NSView, NSTextFieldDelegate {
 
     override func performDragOperation(_ info: any NSDraggingInfo) -> Bool {
         let board = info.draggingPasteboard
-        if let url = (board.readObjects(forClasses: [NSURL.self]) as? [URL])?.first {
-            if url.isFileURL { take(file: url) } else { take(url.absoluteString) }
+        if let urls = board.readObjects(forClasses: [NSURL.self]) as? [URL], let first = urls.first {
+            if first.isFileURL { take(files: urls.filter(\.isFileURL)) } else { take(first.absoluteString) }
             return true
         }
         guard let text = board.string(forType: .string) else { return false }

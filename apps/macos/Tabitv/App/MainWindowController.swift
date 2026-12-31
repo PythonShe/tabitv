@@ -186,7 +186,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     private func updateVisibility() {
         let isVisible = window?.occlusionState.contains(.visible) == true
-        session.player.setVisible(isVisible || pip.isActive)
+        session.player.setVisible(isVisible || pip.needsPictures)
         updateAwake()
     }
 
@@ -421,24 +421,25 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     }
 
     func add(_ text: String) {
-        if let welcome = stage.welcomeView { return welcome.take(text) }
-        let sheet = AddSourceSheet(session: session)
-        contentViewController?.presentAsSheet(sheet)
-        sheet.content.take(text)
+        sourceView().take(text)
     }
 
-    func add(file: URL) {
-        if let welcome = stage.welcomeView { return welcome.take(file: file) }
+    func add(files: [URL]) { sourceView().take(files: files) }
+
+    /// The one on screen, or a new one.
+    private func sourceView() -> AddSourceView {
+        if let welcome = stage.welcomeView { return welcome }
+        if let open = contentViewController?.presentedViewControllers?.lazy.compactMap({ $0 as? AddSourceSheet }).first { return open.content }
         let sheet = AddSourceSheet(session: session)
         contentViewController?.presentAsSheet(sheet)
-        sheet.content.take(file: file)
+        return sheet.content
     }
 
     @objc func openDocument(_: Any?) {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.m3uPlaylist, .text, .gzip]
         guard let window else { return }
-        panel.beginSheetModal(for: window) { [weak self] in if $0 == .OK, let url = panel.url { self?.add(file: url) } }
+        panel.beginSheetModal(for: window) { [weak self] in if $0 == .OK, let url = panel.url { self?.add(files: [url]) } }
     }
 
     /// Pasting an address anywhere adds it.

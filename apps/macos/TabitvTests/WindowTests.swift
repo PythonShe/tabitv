@@ -35,7 +35,7 @@ import Testing
         let file = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).txt")
         try Data("Groceries: milk, eggs".utf8).write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
-        welcome.take(file: file)
+        welcome.take(files: [file])
         #expect(await stand.wait { stand.find(NSTextField.self, in: welcome) { $0.stringValue == String(localized: "This is not a playlist.") } != nil })
         #expect(stand.session.sources.isEmpty)
         await stand.shoot("welcome-problem")
@@ -66,7 +66,7 @@ import Testing
         try #require(mkfifo(pipe.path, 0o600) == 0)
         defer { try? FileManager.default.removeItem(at: pipe) }
         field.stringValue = "http://127.0.0.1/"
-        welcome.take(file: pipe)
+        welcome.take(files: [pipe])
         #expect(!add.isEnabled)
         await stand.settle(0.3)
         welcome.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
@@ -74,6 +74,30 @@ import Testing
         try await Task.detached { try Data("Groceries".utf8).write(to: pipe, options: []) }.value
         await stand.settle(0.5)
         #expect(stand.find(NSTextField.self, in: welcome) { $0.stringValue == String(localized: "This is not a playlist.") } == nil)
+        await stand.close()
+    }
+
+    @Test func filesOpenedTogetherAreAllAdded() async throws {
+        let stand = try await Stand(Stand.playlist)
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var files: [URL] = []
+        for (name, text) in [("a", "#EXTM3U\n#EXTINF:-1,A\nhttp://127.0.0.1/a.ts\n"), ("bad", "Groceries"), ("b", "http://127.0.0.1/b.ts\n")] {
+            files.append(folder.appending(path: "\(name).m3u"))
+            try Data(text.utf8).write(to: files.last!)
+        }
+        stand.window.add(files: files)
+        #expect(await stand.wait { Set(stand.session.sources.map(\.name)).isSuperset(of: ["a", "b"]) })
+        #expect(stand.session.sources.count == 3)
+        // The sheet stays for the one that was no playlist, and takes the next.
+        let sheets = { stand.window.contentViewController?.presentedViewControllers?.compactMap { $0 as? AddSourceSheet } ?? [] }
+        let sheet = try #require(sheets().first)
+        #expect(stand.find(NSTextField.self, in: sheet.content) { $0.stringValue == String(localized: "This is not a playlist.") } != nil)
+        try Data("http://127.0.0.1/c.ts\n".utf8).write(to: folder.appending(path: "c.m3u"))
+        stand.window.add(files: [folder.appending(path: "c.m3u")])
+        #expect(sheets().count == 1 && sheets().first === sheet)
+        #expect(await stand.wait { stand.session.sources.count == 4 && sheets().isEmpty })
         await stand.close()
     }
 
@@ -122,8 +146,15 @@ import Testing
         let session = stand.session, window = try #require(stand.window.window)
         window.makeKeyAndOrderFront(nil)
         session.play(session.channels[0], at: .now)
+        // A nervous finger, before and around the moment it opens.
+        for pause in [0, 0.05, 0.1, 0.2, 0.3, 0.4] {
+            stand.window.togglePictureInPicture(nil)
+            await stand.settle(pause)
+            if stand.window.pip.isActive { break }
+            stand.window.togglePictureInPicture(nil)
+        }
         // At once, while there is nothing to show yet.
-        stand.window.togglePictureInPicture(nil)
+        if !stand.window.pip.isActive { stand.window.togglePictureInPicture(nil) }
         #expect(await stand.wait(10) { stand.window.pip.isActive })
         let fed = session.player.feed?.fedFrames ?? 0
         #expect(await stand.wait { (session.player.feed?.fedFrames ?? 0) > fed + 25 })
@@ -149,6 +180,11 @@ import Testing
         window.makeKeyAndOrderFront(nil)
         session.play(session.channels[0], at: .now)
         #expect(await stand.wait { session.state == .playing })
+        #expect(!split.splitViewItems[0].isCollapsed)
+        // What the system says when it changes its mind.
+        stand.window.windowWillEnterFullScreen(Notification(name: NSWindow.willEnterFullScreenNotification, object: window))
+        #expect(split.splitViewItems[0].isCollapsed)
+        (window.delegate as? MainWindowController)?.windowDidFailToEnterFullScreen(window)
         #expect(!split.splitViewItems[0].isCollapsed)
         window.toggleFullScreen(nil)
         await stand.settle(3)

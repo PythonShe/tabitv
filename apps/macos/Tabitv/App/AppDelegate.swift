@@ -39,7 +39,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             controller.showWindow(nil)
             NSApp.activate()
             await session.load()
-            pending.forEach(open)
+            open(pending)
             pending = []
         }
     }
@@ -64,11 +64,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func application(_: NSApplication, open urls: [URL]) {
-        if session?.hasLoadedChannels != true { pending += urls } else { urls.forEach(open) }
+        if session?.hasLoadedChannels != true { pending += urls } else { open(urls) }
+    }
+
+    private func open(_ urls: [URL]) {
+        // Files opened together are added together.
+        let files = urls.filter(\.isFileURL)
+        if !files.isEmpty { main?.add(files: files) }
+        urls.filter { !$0.isFileURL }.forEach(open)
     }
 
     private func open(_ url: URL) {
-        if url.isFileURL { return main?.add(file: url) ?? () }
         // tabitv://add?url=... fills in the field; the server is then asked
         // what it is, as with a pasted address.
         guard url.scheme == "tabitv", url.host() == "add", let address = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "url" })?.value else { return }
