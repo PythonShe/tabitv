@@ -188,7 +188,7 @@ final class GuideHeader: NSView {
         private let logo = LogoView(), name = NSTextField(labelWithString: "")
         init() {
             super.init(frame: .zero)
-            name.font = .systemFont(ofSize: 12, weight: .medium)
+            name.allowsExpansionToolTips = true
             name.maximumNumberOfLines = 2
             name.lineBreakMode = .byTruncatingTail
             name.cell?.wraps = true
@@ -209,7 +209,7 @@ final class GuideHeader: NSView {
 
         func show(_ channel: Channel) {
             logo.show(channel.logo, name: channel.name)
-            name.stringValue = channel.name
+            name.show(channel.name, size: 12, weight: .medium)
             needsLayout = true
         }
     }
@@ -253,25 +253,26 @@ final class ProgrammeDetailViewController: NSViewController {
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
     override func loadView() {
-        func label(_ text: String, _ font: NSFont, _ color: NSColor = .labelColor, lines: Int = 0) -> NSTextField {
+        func label(_ text: String, _ size: CGFloat, _ weight: NSFont.Weight = .regular, _ color: NSColor = .labelColor, lines: Int = 0) -> NSTextField {
             let l = NSTextField(wrappingLabelWithString: text)
-            l.font = font
-            l.textColor = color
             l.maximumNumberOfLines = lines
             l.isSelectable = true
+            // Or a click would show it in the field editor's own font.
+            l.allowsEditingTextAttributes = true
+            l.show(prose: text, size: size, weight: weight, color: color)
             l.preferredMaxLayoutWidth = 300
             return l
         }
         let style = Date.IntervalFormatStyle(date: .abbreviated, time: .shortened)
         let time = programme.isOpen ? programme.start.formatted(date: .abbreviated, time: .shortened) + " -" : style.format(programme.start ..< max(programme.stop, programme.start))
-        let title = label(programme.title, .systemFont(ofSize: 15, weight: .semibold))
-        let when = label("\(time)  \(channel.name)", .systemFont(ofSize: 12), .secondaryLabelColor)
+        let title = label(programme.title, 15, .semibold)
+        let when = label([time, channel.name, programme.genre.flatMap(GuideStyle.name)].compactMap(\.self).joined(separator: "  "), 12, .regular, .secondaryLabelColor)
         let stack = NSStackView(views: [title, when])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 6
-        if let subtitle = programme.subtitle { stack.addArrangedSubview(label(subtitle, .systemFont(ofSize: 13))) }
-        if let summary = programme.summary { stack.addArrangedSubview(label(summary, .systemFont(ofSize: 13), lines: 14)) }
+        if let subtitle = programme.subtitle { stack.addArrangedSubview(label(subtitle, 13)) }
+        if let summary = programme.summary { stack.addArrangedSubview(label(summary, 13, lines: 14)) }
         if programme.start <= .now, programme.stop > .now || channel.keeps(programme) {
             let button = NSButton(title: "", image: NSImage(systemSymbolName: "play.fill", accessibilityDescription: String(localized: "Play")) ?? NSImage(), target: self, action: #selector(play))
             button.imagePosition = .imageOnly
@@ -279,6 +280,7 @@ final class ProgrammeDetailViewController: NSViewController {
             button.controlSize = .large
             button.keyEquivalent = "\r"
             button.setAccessibilityLabel(String(localized: "Play"))
+            button.toolTip = String(localized: "Play")
             stack.addArrangedSubview(button)
             stack.setCustomSpacing(12, after: stack.arrangedSubviews[stack.arrangedSubviews.count - 2])
         }

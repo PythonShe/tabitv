@@ -69,7 +69,7 @@ final class ScheduleViewController: NSViewController, NSTableViewDataSource, NST
     private func scrollToNow() {
         guard let index = programmes.firstIndex(where: { $0.stop > .now }) else { return }
         table.layoutSubtreeIfNeeded()
-        table.scroll(CGPoint(x: 0, y: table.rect(ofRow: index).minY - 8))
+        table.scroll(CGPoint(x: 0, y: table.rect(ofRow: index).minY))
     }
 
     private func updateNow() {
@@ -108,9 +108,8 @@ private final class ScheduleRow: NSTableCellView {
         time.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
         time.textColor = .secondaryLabelColor
         time.alignment = .right
-        detail.font = .systemFont(ofSize: 11)
         detail.textColor = .secondaryLabelColor
-        for label in [title, detail] { label.lineBreakMode = .byTruncatingTail; label.cell?.usesSingleLineMode = true }
+        for label in [title, detail] { label.lineBreakMode = .byTruncatingTail; label.cell?.usesSingleLineMode = true; label.allowsExpansionToolTips = true }
         mark.image = NSImage(systemSymbolName: "play.fill", accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 9, weight: .bold))
         mark.contentTintColor = .controlAccentColor
         for view in [time, title, detail, mark] as [NSView] { addSubview(view) }
@@ -130,10 +129,9 @@ private final class ScheduleRow: NSTableCellView {
 
     func show(_ programme: Programme, isOn: Bool, canOpen: Bool) {
         time.stringValue = programme.start.formatted(date: .omitted, time: .shortened)
-        title.stringValue = programme.title
-        title.font = .systemFont(ofSize: 13, weight: isOn ? .semibold : .regular)
+        title.show(programme.title, size: 13, weight: isOn ? .semibold : .regular)
         title.textColor = canOpen ? .labelColor : .tertiaryLabelColor
-        detail.stringValue = (programme.subtitle ?? programme.summary ?? "").replacing(/\s+/, with: " ")
+        detail.show(prose: (programme.subtitle ?? programme.summary ?? "").replacing(/\s+/, with: " "), size: 11, color: .secondaryLabelColor)
         mark.isHidden = !isOn
         setAccessibilityLabel("\(time.stringValue), \(programme.title)")
     }

@@ -17,8 +17,6 @@ final class ChannelBanner: NSView {
         glass.autoresizingMask = [.width, .height]
         glass.frame = bounds
         addSubview(glass)
-        name.font = .systemFont(ofSize: 15, weight: .semibold)
-        title.font = .systemFont(ofSize: 12)
         title.textColor = .secondaryLabelColor
         for label in [name, title] { label.lineBreakMode = .byTruncatingTail; label.cell?.usesSingleLineMode = true }
         let content = FlippedView()
@@ -49,20 +47,22 @@ final class ChannelBanner: NSView {
         switch now {
         case .channel(let channel), .recording(let channel, _):
             logo.show(channel.logo, name: channel.name)
-            name.stringValue = [channel.number.map(String.init), channel.name].compactMap(\.self).joined(separator: "  ")
-            title.stringValue = programme?.title ?? ""
+            show([channel.number.map(String.init), channel.name].compactMap(\.self).joined(separator: "  "), programme?.title ?? "")
             bar.value = programme?.progress(at: .now)
         case .movie(let movie):
             logo.show(movie.poster, name: movie.name)
-            name.stringValue = movie.name
-            title.stringValue = movie.category ?? ""
+            show(movie.name, movie.category ?? "")
             bar.value = nil
         case .episode(let episode, let series):
             logo.show(series.poster, name: series.name)
-            name.stringValue = series.name
-            title.stringValue = episode.title
+            show(series.name, episode.title)
             bar.value = nil
         }
+    }
+
+    private func show(_ first: String, _ second: String) {
+        name.show(first, size: 15, weight: .semibold)
+        title.show(second, size: 12)
     }
 
     var isShown: Bool { !isHidden }

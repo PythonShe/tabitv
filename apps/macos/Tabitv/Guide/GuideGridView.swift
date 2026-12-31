@@ -17,6 +17,7 @@ final class GuideGridView: NSView {
         var key: GuideTextCache.Key?
         var work: Operation?
         var textHeight: CGFloat = 0
+        var element: GuideElement?
 
         init() {
             for l in [layer, strip, text] { l.actions = ["position": NSNull(), "bounds": NSNull(), "contents": NSNull(), "backgroundColor": NSNull(), "opacity": NSNull(), "hidden": NSNull(), "borderWidth": NSNull(), "borderColor": NSNull()] }
@@ -61,6 +62,7 @@ final class GuideGridView: NSView {
         setAccessibilityElement(true)
         setAccessibilityRole(.grid)
         setAccessibilityLabel(String(localized: "Guide"))
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(displayOptionsChanged), name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
@@ -133,6 +135,15 @@ final class GuideGridView: NSView {
         update()
     }
 
+    private var hasContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+
+    @objc private func displayOptionsChanged() {
+        let wanted = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        guard wanted != hasContrast else { return }
+        hasContrast = wanted
+        rebuild()
+    }
+
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         rebuild()
@@ -143,6 +154,7 @@ final class GuideGridView: NSView {
         cell.work = nil
         cell.key = nil
         cell.programme = nil
+        cell.element = nil
         cell.text.contents = nil
         cell.layer.isHidden = true
         spare.append(cell)
@@ -227,7 +239,7 @@ final class GuideGridView: NSView {
         paint(cell)
         guard height >= 11 else { return cell }
         let isDark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-        let key = GuideTextCache.Key(channel: channels[column].id, start: programme.start, title: programme.title, width: Int(cell.frame.width - 12), height: Int(height), isDark: isDark, scale: Int(scale))
+        let key = GuideTextCache.Key(channel: channels[column].id, start: programme.start, title: programme.title, width: Int(cell.frame.width - 12), height: Int(height), isDark: isDark, hasContrast: hasContrast, scale: Int(scale))
         cell.key = key
         cell.text.contentsScale = scale
         if let image = cache.cached(key) { cell.text.contents = image } else {
@@ -246,7 +258,7 @@ final class GuideGridView: NSView {
             cell.strip.backgroundColor = (color ?? .tertiaryLabelColor).cgColor
             let isPast = programme.stop <= .now
             let keeps = channels.indices.contains(column) && channels[column].keeps(programme)
-            cell.layer.opacity = isPast && !keeps ? 0.55 : 1
+            cell.layer.opacity = isPast && !keeps ? hasContrast ? 0.85 : 0.7 : 1
             let isSelected = selected == Spot(column: column, start: programme.start)
             cell.layer.borderWidth = isSelected ? 2 : 0
             cell.layer.borderColor = NSColor.controlAccentColor.cgColor
@@ -360,12 +372,17 @@ final class GuideGridView: NSView {
 
     private func element(_ spot: Spot, _ cell: Cell) -> NSAccessibilityElement? {
         guard let programme = cell.programme else { return nil }
-        let channel = channels[spot.column], element = GuideElement()
+        // The same one every time, or VoiceOver loses its place.
+        let channel = channels[spot.column], element = cell.element ?? GuideElement()
+        cell.element = element
         element.setAccessibilityParent(self)
         element.setAccessibilityRole(.cell)
         element.setAccessibilityLabel([channel.name, programme.start.formatted(date: .omitted, time: .shortened), programme.title].joined(separator: ", "))
         element.setAccessibilityFrameInParentSpace(cell.frame)
-        element.press = { [weak self] in self?.onPlay?(programme, channel) }
+        element.press = { [weak self] in
+            guard let self else { return }
+            if programme.start <= .now, programme.stop > .now || channel.keeps(programme) { onPlay?(programme, channel) } else { onOpen?(spot, programme, channel, frame(programme, spot.column)) }
+        }
         return element
     }
 
@@ -374,7 +391,7 @@ final class GuideGridView: NSView {
         return cells.filter { $0.value.frame.intersects(visible) }.sorted { ($0.key.column, $0.key.start) < ($1.key.column, $1.key.start) }.compactMap { element($0.key, $0.value) }
     }
 
-    private final class GuideElement: NSAccessibilityElement {
+    fileprivate final class GuideElement: NSAccessibilityElement {
         var press: (() -> Void)?
         override func accessibilityPerformPress() -> Bool { press?(); return press != nil }
     }

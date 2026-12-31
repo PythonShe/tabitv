@@ -269,7 +269,7 @@ private final class PosterItem: NSCollectionViewItem {
         let root = FlippedView()
         poster.fills = true
         poster.cornerRadius = 8
-        name.font = .systemFont(ofSize: 12)
+        name.allowsExpansionToolTips = true
         name.maximumNumberOfLines = 2
         name.lineBreakMode = .byTruncatingTail
         name.cell?.wraps = true
@@ -301,10 +301,10 @@ private final class PosterItem: NSCollectionViewItem {
     func show(_ title: String, _ image: String?, progress: Double?, isWatched: Bool) {
         view.layoutSubtreeIfNeeded()
         poster.show(image, name: title)
-        name.stringValue = title
+        name.show(title, size: 12)
         bar.value = progress
         check.isHidden = !isWatched
-        view.setAccessibilityLabel(title)
+        view.setAccessibilityLabel(isWatched ? [title, String(localized: "Watched")].joined(separator: ", ") : title)
     }
 }
 
@@ -335,8 +335,9 @@ final class SeriesViewController: NSViewController, NSTableViewDataSource, NSTab
         back.borderShape = .circle
         back.toolTip = String(localized: "Back")
         back.keyEquivalent = "\u{1B}"
-        let title = NSTextField(labelWithString: series.name)
-        title.font = .systemFont(ofSize: 20, weight: .semibold)
+        let title = NSTextField(labelWithString: "")
+        title.show(series.name, size: 20, weight: .semibold)
+        title.allowsExpansionToolTips = true
         title.lineBreakMode = .byTruncatingTail
         title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         table.headerView = nil
@@ -442,6 +443,7 @@ final class SeriesViewController: NSViewController, NSTableViewDataSource, NSTab
             number.textColor = .secondaryLabelColor
             number.alignment = .right
             title.lineBreakMode = .byTruncatingTail
+            title.allowsExpansionToolTips = true
             length.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
             length.textColor = .secondaryLabelColor
             length.alignment = .right
@@ -466,8 +468,7 @@ final class SeriesViewController: NSViewController, NSTableViewDataSource, NSTab
 
         func show(season: Int) {
             isSeason = true
-            title.stringValue = String(localized: "Season \(season)")
-            title.font = .systemFont(ofSize: 13, weight: .semibold)
+            title.show(String(localized: "Season \(season)"), size: 13, weight: .semibold)
             number.stringValue = ""
             length.stringValue = ""
             bar.value = nil
@@ -478,8 +479,7 @@ final class SeriesViewController: NSViewController, NSTableViewDataSource, NSTab
         func show(_ episode: Episode) {
             isSeason = false
             number.stringValue = "\(episode.number)"
-            title.stringValue = episode.title.isEmpty ? String(localized: "Episode \(episode.number)") : episode.title
-            title.font = .systemFont(ofSize: 13)
+            title.show(episode.title.isEmpty ? String(localized: "Episode \(episode.number)") : episode.title, size: 13)
             length.stringValue = episode.duration.map(ControlBar.format) ?? ""
             bar.value = episode.duration.flatMap { episode.resume > 0 ? episode.resume / $0 : nil }
             check.isHidden = !episode.isWatched

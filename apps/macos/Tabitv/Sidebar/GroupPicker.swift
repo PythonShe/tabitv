@@ -112,9 +112,10 @@ final class GroupPicker: NSViewController, NSTableViewDataSource, NSTableViewDel
             super.init(frame: .zero)
             identifier = id
             count.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
-            count.textColor = .tertiaryLabelColor
+            count.textColor = .secondaryLabelColor
             count.alignment = .right
             label.lineBreakMode = .byTruncatingTail
+            label.allowsExpansionToolTips = true
             for view in [icon, label, count] as [NSView] { addSubview(view) }
             textField = label
             imageView = icon
@@ -125,7 +126,7 @@ final class GroupPicker: NSViewController, NSTableViewDataSource, NSTableViewDel
         func show(_ name: String, symbol: String?, count number: Int?) {
             icon.image = symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
             icon.isHidden = symbol == nil
-            label.stringValue = name
+            label.show(name, size: 13)
             count.stringValue = number.map(String.init) ?? ""
             needsLayout = true
         }
