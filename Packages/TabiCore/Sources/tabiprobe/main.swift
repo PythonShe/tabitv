@@ -1,16 +1,27 @@
 import Foundation
 import TabiPlayback
 
-// Plays a stream without a window and prints what the engine does. For
-// checking real sources: tabiprobe <seconds> <url-file-or-url>
+// Plays a stream without a window and prints what the engine does. Addresses
+// carry logins and arguments are visible to every process, so an address is
+// read from standard input: its first line, then one `Header=value` per line.
 let args = CommandLine.arguments
-guard args.count >= 3, let seconds = Double(args[1]) else {
-    print("usage: tabiprobe <seconds> <url> [header=value ...]")
+guard args.count >= 2, let seconds = Double(args[1]) else {
+    print("usage: tabiprobe <seconds> [media-file] < address.txt")
     exit(2)
 }
-let url = URL(string: args[2]).flatMap { $0.scheme == nil ? nil : $0 } ?? URL(filePath: args[2])
-let headers = Dictionary(args.dropFirst(3).compactMap { arg -> (String, String)? in
-    guard let i = arg.firstIndex(of: "=") else { return nil }
-    return (String(arg[..<i]), String(arg[arg.index(after: i)...]))
-}, uniquingKeysWith: { $1 })
-await HeadlessProbe.run(Player.Item(StreamRequest(url: url, headers: headers)), seconds: seconds) { print($0) }
+let request: StreamRequest
+if args.count > 2 {
+    guard !args[2].contains("://") else {
+        print("pass an address on standard input")
+        exit(2)
+    }
+    request = StreamRequest(url: URL(filePath: args[2]))
+} else {
+    var headers: [String: String] = [:]
+    guard let line = readLine(), let url = URL(string: line, encodingInvalidCharacters: true) else { exit(2) }
+    while let header = readLine() {
+        if let i = header.firstIndex(of: "=") { headers[String(header[..<i])] = String(header[header.index(after: i)...]) }
+    }
+    request = StreamRequest(url: url, headers: headers)
+}
+await HeadlessProbe.run(Player.Item(request), seconds: seconds) { print($0) }
