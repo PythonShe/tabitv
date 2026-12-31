@@ -286,7 +286,7 @@ final class GuideGridView: NSView {
         }
     }
 
-    private func programme(_ spot: Spot) -> Programme? { blocks[Block(channel: channels[spot.column].id, day: dayIndex(spot.start))]?.first { $0.start == spot.start } }
+    func programme(_ spot: Spot) -> Programme? { blocks[Block(channel: channels[spot.column].id, day: dayIndex(spot.start))]?.first { $0.start == spot.start } }
 
     override func keyDown(with event: NSEvent) {
         guard event.modifierFlags.isDisjoint(with: [.command, .option, .control]), !channels.isEmpty else { return super.keyDown(with: event) }
@@ -316,7 +316,8 @@ final class GuideGridView: NSView {
         guard waiting == 0 else { waiting += columns; return }
         // The neighbour that is on at the same time, past channels whose
         // guide is empty.
-        let time = max(line, date(visibleRect.minY).addingTimeInterval(60)), day = dayIndex(time)
+        line = max(line, date(visibleRect.minY).addingTimeInterval(60))
+        let time = line, day = dayIndex(time)
         var column = current.column + columns
         while channels.indices.contains(column) {
             let id = channels[column].id

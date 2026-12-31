@@ -359,6 +359,25 @@ import Testing
         await stand.close()
     }
 
+    /// Every step used to scroll up to the start of what it found, and the
+    /// next one began from there.
+    @Test func stepsToTheSideKeepTheTime() async throws {
+        let stand = try await Stand(Stand.playlist)
+        stand.session.show(.guide)
+        await stand.settle(1.5)
+        let grid = try #require(stand.find(GuideGridView.self))
+        stand.window.window?.makeFirstResponder(grid)
+        stand.press(124)
+        let time = Date.now.addingTimeInterval(5 * 3600)
+        grid.scroll(CGPoint(x: 0, y: grid.y(time)))
+        await stand.settle(0.3)
+        for _ in 0 ..< 7 { stand.press(124); await stand.settle(0.1) }
+        let spot = try #require(grid.selected), programme = try #require(grid.programme(spot))
+        #expect(spot.column >= 7)
+        #expect(programme.stop > time)
+        await stand.close()
+    }
+
     @Test func arrowsEditTextWhileThereIsText() async throws {
         let stand = try await Stand(Stand.playlist)
         let session = stand.session, window = try #require(stand.window.window)
