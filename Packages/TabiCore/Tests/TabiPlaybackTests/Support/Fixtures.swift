@@ -46,6 +46,13 @@ enum Fixtures {
                                "-movflags", "+faststart"])
     }
 
+    /// Eight seconds of sound before the first picture.
+    static func latePicture() throws -> Data {
+        try Data(contentsOf: make("late-picture.ts", ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-itsoffset", "8", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30000/1001",
+                                                      "-map", "1:v", "-map", "0:a", "-t", "30", "-c:v", "libx264", "-preset", "ultrafast", "-g", "15", "-bf", "0", "-b:v", "1M", "-pix_fmt", "yuv420p",
+                                                      "-c:a", "aac", "-b:a", "128k", "-f", "mpegts"]))
+    }
+
     static func radio() throws -> Data {
         try Data(contentsOf: make("radio.ts", ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", "20", "-c:a", "aac", "-ac", "2", "-f", "mpegts"]))
     }

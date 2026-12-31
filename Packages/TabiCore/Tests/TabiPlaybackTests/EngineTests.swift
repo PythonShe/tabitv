@@ -232,6 +232,20 @@ import Testing
         #expect(w.engine.stats.stalls == 0)
     }
 
+    @Test func aPictureThatComesLateIsShownAtOnce() async throws {
+        let body = try Fixtures.latePicture()
+        let sound = 8 * 17_500.0
+        let server = try await FaultServer { _, _, _ in .init(body: body, rate: Double(body.count) / 22 * 1.1, burst: Int(sound * 0.8)) }
+        let w = Watcher(engine(server.url()))
+        defer { w.stop() }
+        #expect(await w.wait(4) { $0.states.contains(.playing) })
+        #expect(w.engine.position < 6)
+        #expect(await w.wait(4) { !$0.frames.isEmpty && $0.engine.position > 8 })
+        // From there on it plays like any other channel.
+        #expect(await w.wait(5) { $0.engine.position > 11 })
+        #expect(w.states.last == .playing)
+    }
+
     @Test func aHiddenWindowStillPlaysAndThePictureReturnsInSync() async throws {
         let body = try Fixtures.live(), rate = Double(body.count) / 40
         let server = try await FaultServer { _, _, _ in .init(body: body, rate: rate, burst: Int(rate * 5)) }

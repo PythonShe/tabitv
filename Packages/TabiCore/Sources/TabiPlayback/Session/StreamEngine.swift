@@ -57,6 +57,9 @@ final class StreamEngine: PlaybackEngine, @unchecked Sendable {
     private var firstSound: TimeInterval?
     private var firstHidden: TimeInterval?
     private var hasGivenUpOnPicture = false
+    /// The sound started alone; a live picture that turns up later is worth
+    /// a jump.
+    private var isMissingPicture = false
     private var epoch = 0
     private var startTime: TimeInterval?
     private var videoFinished = false
@@ -497,6 +500,8 @@ final class StreamEngine: PlaybackEngine, @unchecked Sendable {
                 lock.withLock { policy.stalled(now: now) }
                 setState(.buffering(reconnecting: demuxer.isReconnecting))
             } else {
+                // The clock needs a moment to report the jump.
+                if jumpToPicture() { return }
                 let rate = lock.withLock { policy.rate(buffered: buffered, now: now) }
                 if abs(output.rate - rate) > 0.001 { output.setRate(rate) }
                 setState(.playing)
@@ -531,6 +536,7 @@ final class StreamEngine: PlaybackEngine, @unchecked Sendable {
             // Sound before the first picture is dropped: channels appear with
             // picture and sound together.
             startTime = firstPicture ?? firstSound ?? firstHidden
+            isMissingPicture = firstPicture == nil && videoTrack != nil && isVisible && info?.isLive == true
             return startTime
         }
         guard let begin else { return }
@@ -540,6 +546,22 @@ final class StreamEngine: PlaybackEngine, @unchecked Sendable {
         }
         output.setRate(rate, time: begin)
         setState(.playing)
+    }
+
+    /// Joined in the middle of a long group of pictures, a channel would play
+    /// the sound from before the first picture and show black meanwhile.
+    private func jumpToPicture() -> Bool {
+        guard lock.withLock({ isMissingPicture }), let picture = frames.firstTime else { return false }
+        let ahead = picture - output.time
+        let isReady = lock.withLock { () -> Bool in
+            guard ahead > 0.5 else { isMissingPicture = false; return false }
+            // Enough has to be there after the picture, or it would stall.
+            guard let end = selection.audio.flatMap({ queues[$0]?.lastEnd }), end - picture >= policy.resumeThreshold else { return false }
+            isMissingPicture = false
+            return true
+        }
+        if isReady { output.jump(to: picture) }
+        return isReady
     }
 
     private func stopClock() {

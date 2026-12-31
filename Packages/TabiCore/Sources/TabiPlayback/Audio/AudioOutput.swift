@@ -45,6 +45,19 @@ final class AudioOutput: @unchecked Sendable {
         }
     }
 
+    /// Moves a running clock forward. Sound already handed over would pull it
+    /// back, so what lies ahead is handed over again.
+    func jump(to time: TimeInterval) {
+        let rate = Float(rate)
+        lock.withLock {
+            synchronizer.rate = 0
+            renderer.flush()
+            recent.removeAll { $0.end <= time }
+            recent.forEach { renderer.enqueue($0.buffer) }
+            synchronizer.setRate(rate, time: CMTime(seconds: time, preferredTimescale: 90_000))
+        }
+    }
+
     /// The timeline time when the display shows its frame at `hostTime`.
     func time(atHostTime hostTime: CFTimeInterval) -> TimeInterval {
         let host = CMTime(seconds: hostTime, preferredTimescale: 1_000_000_000)
