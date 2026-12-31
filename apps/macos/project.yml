@@ -2,7 +2,7 @@ name: Tabitv
 options:
   bundleIdPrefix: com.zheng-she.tabitv
   deploymentTarget:
-    macOS: "26.0"
+    macOS: "27.0"
   createIntermediateGroups: true
 settings:
   base:

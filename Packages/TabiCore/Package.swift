@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "TabiCore",
-    platforms: [.macOS(.v26)],
+    platforms: [.macOS(.v27)],
     products: [
         .library(name: "TabiPlayback", targets: ["TabiPlayback"]),
         .library(name: "TabiCatalog", targets: ["TabiCatalog"]),

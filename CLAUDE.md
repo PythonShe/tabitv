@@ -8,7 +8,7 @@ core. For a closed group, not published.
 - Newest stable Xcode, Swift and SDKs. Swift 6 language mode.
 - AppKit on macOS and UIKit on mobile, programmatic layout. No SwiftUI, no
   Catalyst.
-- Min macOS 26, no availability checks below it.
+- Min macOS 27, no availability checks below it.
 - Prefer Apple frameworks. Third-party code is mainstream and maintained, or
   we write it ourselves.
 

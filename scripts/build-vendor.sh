@@ -9,7 +9,7 @@ FFMPEG_VERSION=9.1
 FFMPEG_SHA=1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433
 ARIB_VERSION=1.1.2
 ARIB_SHA=649b50bde99272b97c66af2a8400163e2f84eae072d252daa26baaaf0866a1c2
-MIN_MACOS=26.0
+MIN_MACOS=27.0
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 out="$root/Packages/TabiCore/Vendor"
