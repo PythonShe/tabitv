@@ -55,7 +55,7 @@ final class NowPlaying {
             fields[MPMediaItemPropertyPlaybackDuration] = duration
             fields[MPNowPlayingInfoPropertyElapsedPlaybackTime] = session.position
         }
-        let isPlaying = session.player.state == .playing
+        let isPlaying = session.state == .playing
         fields[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
         info.nowPlayingInfo = fields
         info.playbackState = isPlaying ? .playing : .paused

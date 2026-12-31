@@ -71,6 +71,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         session.observe(self) { [weak self] in self?.handle($0) }
         updateTitle()
         window.initialFirstResponder = list.keyView
+        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { MainWindow.edit(with: $0, in: $0.window) ? nil : $0 }
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
@@ -87,6 +88,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         case .state: updateAwake()
         case .place:
             places?.setSelected(true, at: session.place.rawValue)
+            if isFullScreen, session.place == .watch { sidebarItem.isCollapsed = true }
             updateImmersive()
             updateGuideItems()
             switch session.place {
@@ -179,7 +181,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     /// The display stays on while someone can be watching.
     private func updateAwake() {
         let isWatching = (window?.occlusionState.contains(.visible) == true || pip.isActive) && {
-            switch session.player.state { case .playing, .buffering, .opening: true; default: false }
+            switch session.state { case .playing, .buffering, .opening: true; default: false }
         }()
         if isWatching, awake == nil {
             awake = ProcessInfo.processInfo.beginActivity(options: [.idleDisplaySleepDisabled, .userInitiated], reason: "Playing video")
@@ -428,11 +430,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         let player = session.player, isOn = session.now != nil
-        // Arrows and Delete edit text while there is text to edit.
-        if window?.firstResponder is NSText, let key = item.keyEquivalent.unicodeScalars.first?.value, MainWindow.isEditingKey(key) { return false }
+        // A sheet asks for its own keys.
+        if window?.attachedSheet != nil { return false }
         switch item.action {
         case #selector(togglePlay(_:)):
-            item.title = player.isPausedByUser || !isOn ? String(localized: "Play") : String(localized: "Pause")
+            item.title = session.isRunning ? String(localized: "Pause") : String(localized: "Play")
             return isOn
         case #selector(skipBack(_:)), #selector(skipForward(_:)): return session.canSeek
         case #selector(goLive(_:)): return session.now?.channel != nil && !session.isAtLiveEdge
@@ -462,18 +464,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 final class MainWindow: NSWindow {
     var onPaste: (() -> Bool)?
 
-    static func isEditingKey(_ key: UInt32) -> Bool {
-        [NSUpArrowFunctionKey, NSDownArrowFunctionKey, NSLeftArrowFunctionKey, NSRightArrowFunctionKey, 8, 127].contains(Int(key))
-    }
-
-    /// The menu has these keys for the player. While typing they move the
-    /// insertion point and delete, as everywhere else.
-    override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if let editor = firstResponder as? NSTextView, let key = event.charactersIgnoringModifiers?.unicodeScalars.first?.value, Self.isEditingKey(key) {
-            editor.keyDown(with: event)
-            return true
-        }
-        return super.performKeyEquivalent(with: event)
+    /// The menu has the arrows and Delete for the player. While typing they
+    /// move the insertion point and delete, as everywhere else, and that
+    /// goes for sheets and popovers too.
+    static func edit(with event: NSEvent, in window: NSWindow?) -> Bool {
+        let keys = [NSUpArrowFunctionKey, NSDownArrowFunctionKey, NSLeftArrowFunctionKey, NSRightArrowFunctionKey, 8, 127]
+        guard !event.modifierFlags.isDisjoint(with: [.command, .option]), let editor = window?.firstResponder as? NSTextView,
+              let key = event.charactersIgnoringModifiers?.unicodeScalars.first?.value, keys.contains(Int(key)) else { return false }
+        editor.keyDown(with: event)
+        return true
     }
 
     @objc func paste(_: Any?) { if onPaste?() != true { NSSound.beep() } }

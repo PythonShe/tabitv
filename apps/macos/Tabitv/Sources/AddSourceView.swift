@@ -140,6 +140,9 @@ final class AddSourceView: NSView, NSTextFieldDelegate {
                 work = nil
                 spinner.stopAnimation(nil)
                 updateButtons()
+                // A disabled field loses the focus; whoever has to correct
+                // something gets it back.
+                if !problem.stringValue.isEmpty, let window, window.firstResponder === window { window.makeFirstResponder(needsLogin ? password : field) }
             }
             do {
                 switch try await SourceDetector().detect(text, username: name, password: secret) {
@@ -181,11 +184,14 @@ final class AddSourceView: NSView, NSTextFieldDelegate {
     func take(file url: URL) {
         Task {
             do {
-                let bookmark = try url.bookmarkData(options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess])
+                let bookmark = try await Self.bookmark(url)
                 try await save(Source(kind: .file, name: url.deletingPathExtension().lastPathComponent, url: "", bookmark: bookmark))
             } catch { problem.stringValue = SourceText.problem(CatalogError.notFound) }
         }
     }
+
+    /// The file may be on a server that is asleep.
+    @concurrent private static func bookmark(_ url: URL) async throws -> Data { try url.bookmarkData(options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess]) }
 
     override func draggingEntered(_ info: any NSDraggingInfo) -> NSDragOperation { info.draggingPasteboard.canReadObject(forClasses: [NSURL.self, NSString.self]) ? .copy : [] }
 

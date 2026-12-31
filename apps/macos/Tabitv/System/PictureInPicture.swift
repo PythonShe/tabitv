@@ -99,7 +99,7 @@ extension PictureInPicture: @preconcurrency AVPictureInPictureSampleBufferPlayba
         return CMTimeRange(start: now - CMTime(seconds: session.position, preferredTimescale: 600), duration: CMTime(seconds: duration, preferredTimescale: 600))
     }
 
-    func pictureInPictureControllerIsPlaybackPaused(_: AVPictureInPictureController) -> Bool { session.player.isPausedByUser }
+    func pictureInPictureControllerIsPlaybackPaused(_: AVPictureInPictureController) -> Bool { session.isPaused }
     func pictureInPictureController(_: AVPictureInPictureController, didTransitionToRenderSize size: CMVideoDimensions) { feed?.setWidth(Int(size.width)) }
 
     func pictureInPictureController(_: AVPictureInPictureController, skipByInterval interval: CMTime) async { session.skip(interval.seconds) }

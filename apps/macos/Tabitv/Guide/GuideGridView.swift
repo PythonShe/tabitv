@@ -281,7 +281,7 @@ final class GuideGridView: NSView {
         case 123, 124: move(columns: event.keyCode == 123 ? -1 : 1)
         case 125, 126: move(rows: event.keyCode == 125 ? 1 : -1)
         case 36, 76, 49:
-            guard let selected, let programme = programme(selected), let cell = cells[selected] else { return }
+            guard let selected, let programme = programme(selected), let cell = cells[selected] else { return super.keyDown(with: event) }
             let channel = channels[selected.column]
             let isPlayable = programme.start <= .now && (programme.stop > .now || channel.keeps(programme))
             if isPlayable, event.keyCode != 49 { onPlay?(programme, channel) } else { onOpen?(selected, programme, channel, cell.frame) }
@@ -292,19 +292,30 @@ final class GuideGridView: NSView {
     private func start() -> Spot? {
         // The first arrow lands on what is on in the middle of the view.
         let line = visibleRect.contains(CGPoint(x: visibleRect.midX, y: y(.now))) ? y(.now) : visibleRect.minY + 60
-        return hit(CGPoint(x: visibleRect.minX + GuideStyle.columnWidth / 2, y: line))?.0
+        // Some channels have an empty guide.
+        return stride(from: visibleRect.minX + GuideStyle.columnWidth / 2, to: visibleRect.maxX, by: GuideStyle.columnWidth).lazy.compactMap { self.hit(CGPoint(x: $0, y: line))?.0 }.first
     }
 
     private func move(columns: Int) {
         guard let current = selected else { return select(start()) }
-        let column = current.column + columns
-        guard channels.indices.contains(column) else { return }
-        // The neighbour that is on at the same time, by its middle.
-        let shown = programme(current)
-        let time = max(shown?.start ?? current.start, date(visibleRect.minY)).addingTimeInterval(60)
-        let spot = cells.first { $0.key.column == column && $0.value.programme.map { $0.start <= time && $0.stop > time } == true }?.key
-            ?? cells.filter { $0.key.column == column }.min { abs($0.key.start.timeIntervalSince(time)) < abs($1.key.start.timeIntervalSince(time)) }?.key
-        if let spot { select(spot) }
+        // The neighbour that is on at the same time, past channels whose
+        // guide is empty.
+        let time = max(current.start, date(visibleRect.minY)).addingTimeInterval(60), day = dayIndex(time)
+        var column = current.column + columns
+        while channels.indices.contains(column) {
+            let id = channels[column].id
+            let list = (day - 1 ... day + 1).flatMap { blocks[Block(channel: id, day: $0)] ?? [] }
+            func distance(_ p: Programme) -> TimeInterval { p.start <= time && p.stop > time ? 0 : abs(p.start.timeIntervalSince(time)) }
+            let found = list.min { distance($0) < distance($1) }
+            if found != nil || blocks[Block(channel: id, day: day)] == nil {
+                scrollToVisible(CGRect(x: CGFloat(column) * GuideStyle.columnWidth, y: visibleRect.minY, width: GuideStyle.columnWidth, height: 1))
+                update()
+                // Not read yet: it is now, and the next press gets there.
+                if let found { select(Spot(column: column, start: found.start)) }
+                return
+            }
+            column += columns
+        }
     }
 
     private func move(rows: Int) {

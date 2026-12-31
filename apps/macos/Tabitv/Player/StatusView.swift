@@ -56,13 +56,10 @@ final class StatusView: NSView {
     }
 
     func update() {
-        if session.now != nil, let failure = session.failure { return show(Self.text(for: failure), canRetry: true) }
-        switch session.player.state {
-        case _ where session.now == nil: show(nil, canRetry: false)
-        case .failed(let error): show(Self.text(for: error), canRetry: true)
+        switch session.state {
+        case .failed(let error): show(Self.text(for: error, isChannel: session.now?.channel != nil), canRetry: true)
         case .opening, .buffering: wait()
-        case .idle: wait()
-        case .playing, .paused, .ended: show(nil, canRetry: false)
+        case .idle, .playing, .paused, .ended: show(nil, canRetry: false)
         }
     }
 
@@ -102,8 +99,14 @@ final class StatusView: NSView {
 
     @objc private func tryAgain() { session.retry() }
 
-    static func text(for error: StreamError) -> String {
+    static func text(for error: StreamError, isChannel: Bool) -> String {
         switch error {
+        case .denied where !isChannel: String(localized: "The provider refused this video.")
+        case .notFound where !isChannel: String(localized: "This video no longer exists.")
+        case .server where !isChannel, .unreachable where !isChannel, .cancelled where !isChannel: String(localized: "The video cannot be reached.")
+        case .timedOut where !isChannel: String(localized: "The server does not answer.")
+        case .notAStream where !isChannel, .unsupported where !isChannel: String(localized: "This video cannot be played.")
+        case .protected where !isChannel: String(localized: "This video is encrypted.")
         case .offline: String(localized: "This Mac is not connected to the internet.")
         case .denied: String(localized: "The provider refused this channel.")
         case .notFound: String(localized: "This channel no longer exists.")

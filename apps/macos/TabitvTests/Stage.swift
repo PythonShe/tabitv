@@ -76,6 +76,7 @@ final class Stand {
     }
 
     var split: NSSplitViewController? { window.window?.contentViewController as? NSSplitViewController }
+    var stage: StageViewController? { split?.splitViewItems[1].viewController as? StageViewController }
     var list: ChannelListViewController? { split?.splitViewItems[0].viewController as? ChannelListViewController }
 
     func find<T: NSView>(_ type: T.Type, in root: NSView? = nil, where matches: (T) -> Bool = { _ in true }) -> T? {

@@ -50,8 +50,8 @@ import Testing
         stand.press(36)
         #expect(session.now?.channel?.name == "BSあおぞら")
         stand.press(49)
-        #expect(session.player.isPausedByUser)
-        #expect(await stand.wait { session.player.state == .paused || session.player.state == .opening })
+        #expect(session.isPaused)
+        #expect(await stand.wait { session.state == .paused })
         await stand.close()
     }
 
@@ -174,7 +174,7 @@ import Testing
         try await session.catalog.remove(source: session.sources[0].id)
         #expect(await stand.wait { session.selection == .all && session.channels.isEmpty })
         session.play(channel, at: .now)
-        #expect(await stand.wait { session.failure == .notFound })
+        #expect(await stand.wait { session.state == .failed(.notFound) })
         #expect(session.player.state == .idle)
         await stand.close()
     }
@@ -220,6 +220,121 @@ import Testing
         await stand.close()
     }
 
+    @Test func theLastChannelIsTheOneThatPlayed() async throws {
+        let stand = try await Stand(Stand.playlist)
+        let session = stand.session, list = session.channels
+        #expect(!session.hasLastChannel)
+        for channel in [list[0], list[1]] {
+            session.play(channel, at: .now)
+            #expect(await stand.wait { session.player.state == .playing })
+        }
+        // Down and up again before anything opens.
+        session.step(1)
+        session.step(-1)
+        #expect(session.state == .opening)
+        #expect(await stand.wait { session.state == .playing })
+        session.backToLastChannel()
+        #expect(session.now?.channel?.id == list[0].id)
+        // On the way through the list it is the one still on.
+        #expect(await stand.wait { session.state == .playing })
+        session.step(2)
+        session.backToLastChannel()
+        #expect(session.now?.channel?.id == list[0].id)
+        await stand.close()
+    }
+
+    @Test func troubleBelongsToItsOwnChannel() async throws {
+        let stand = try await Stand(Stand.playlist)
+        let session = stand.session, list = session.channels, server = stand.server
+        let answer = server.handler
+        server.answer { path, query in path == "/live/0.ts" ? .init(status: 403) : answer(path, query) }
+        session.play(list[0], at: .now)
+        #expect(await stand.wait { session.state == .failed(.denied(status: 403)) })
+        session.play(list[1])
+        #expect(session.state == .opening)
+        #expect(await stand.wait { session.state == .playing })
+
+        // A corrected address counts for the next try.
+        session.play(list[0], at: .now)
+        #expect(await stand.wait { session.state == .failed(.denied(status: 403)) })
+        try await session.catalog.pool.write { try $0.execute(sql: "UPDATE channel SET url = replace(url, '/live/0.ts', '/live/9.ts') WHERE id = ?", arguments: [list[0].id]) }
+        session.retry()
+        #expect(await stand.wait { session.state == .playing })
+        await stand.close()
+    }
+
+    @Test func aGuideThatComesLaterReachesTheChannelThatIsOn() async throws {
+        let stand = try await Stand(Stand.playlist)
+        let session = stand.session, server = stand.server, answer = server.handler
+        // Without its guide first.
+        try await session.catalog.remove(source: session.sources[0].id)
+        server.answer { path, query in path == "/guide.xml" ? .init(status: 404) : answer(path, query) }
+        let source = try await session.catalog.add(Stand.playlist(server.root))
+        try? await session.refresher.refresh(source.id)
+        #expect(await stand.wait { session.channels.first?.sourceID == source.id && session.channels.count == 16 })
+        session.play(session.channels[0], at: .now)
+        // Not in the list on screen either.
+        session.select(.favorites)
+        await stand.settle()
+        #expect(session.now?.channel?.hasGuide == false)
+        server.answer(answer)
+        try await session.refresher.refresh(source.id)
+        #expect(await stand.wait { session.now?.channel?.hasGuide == true && session.programme != nil })
+        let schedule = try #require(stand.stage.flatMap { stand.find(NSTableView.self, in: $0.view) { $0.accessibilityLabel() == String(localized: "Schedule") } })
+        #expect(await stand.wait { schedule.numberOfRows > 0 })
+        await stand.close()
+    }
+
+    @Test func recentsStandStillWhileInUse() async throws {
+        let stand = try await Stand(Stand.playlist)
+        let session = stand.session, list = Array(session.channels.prefix(3))
+        for channel in list { try await session.catalog.markWatched(channel.id); try await Task.sleep(for: .seconds(1.1)) }
+        session.select(.recents)
+        #expect(await stand.wait { session.channels.count == 3 })
+        let order = session.channels.map(\.id)
+        #expect(order.first == list[2].id)
+        try await session.catalog.markWatched(list[0].id)
+        await stand.settle(1)
+        #expect(session.channels.map(\.id) == order)
+        await stand.close()
+    }
+
+    @Test func theBannerLeavesAfterTheGuide() async throws {
+        let stand = try await Stand(Stand.playlist)
+        let session = stand.session, banner = try #require(stand.find(ChannelBanner.self))
+        session.show(.guide)
+        session.play(session.channels[0], at: .now)
+        #expect(!banner.isShown)
+        #expect(await stand.wait { session.state == .playing })
+        session.show(.watch)
+        #expect(banner.isShown)
+        #expect(await stand.wait(5) { !banner.isShown })
+        await stand.close()
+    }
+
+    @Test func theNextEpisodeStartsWhereverSomebodyIs() async throws {
+        let stand = try await Stand(Stand.account)
+        let session = stand.session
+        let series = try #require(try await session.catalog.series(category: nil).first)
+        let episodes = try await session.refresher.episodes(of: series)
+        session.play(episodes[0], of: series)
+        #expect(await stand.wait { session.state == .playing })
+        session.show(.library)
+        await stand.settle()
+        session.seek(to: (session.duration ?? 0) - 1)
+        #expect(await stand.wait(8) { if case .episode(let e, _) = session.now { e.id == episodes[1].id } else { false } })
+        #expect(session.place == .library)
+
+        // Opening a series with Return leaves the keys with its episodes.
+        let list = try #require(stand.list)
+        list.search(series.name)
+        await stand.settle()
+        list.openFirstResult()
+        let focus = try #require(stand.window.window?.firstResponder as? NSView)
+        #expect(focus.isDescendant(of: try #require(stand.stage?.library.view)))
+        await stand.close()
+    }
+
     @Test func arrowsEditTextWhileThereIsText() async throws {
         let stand = try await Stand(Stand.playlist)
         let session = stand.session, window = try #require(stand.window.window)
@@ -229,7 +344,7 @@ import Testing
         editor.string = "あおぞら"
         window.makeFirstResponder(editor)
         let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "\u{7f}", charactersIgnoringModifiers: "\u{7f}", isARepeat: false, keyCode: 51))
-        #expect(window.performKeyEquivalent(with: event))
+        #expect(MainWindow.edit(with: event, in: window))
         #expect(editor.string.isEmpty)
         #expect(session.now?.channel?.id == session.channels[2].id)
         await stand.close()

@@ -65,6 +65,15 @@ final class ChannelBanner: NSView {
         }
     }
 
+    var isShown: Bool { !isHidden }
+
+    /// At once, for a picture that is about to become a tile.
+    func dismiss() {
+        timer?.invalidate()
+        isHidden = true
+        alphaValue = 0
+    }
+
     func hide(after delay: TimeInterval) {
         timer?.invalidate()
         guard !isHidden else { return }

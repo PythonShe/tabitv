@@ -255,16 +255,20 @@ final class ChannelListViewController: NSViewController, NSTableViewDataSource, 
         guard shownQuery == query else { return opensFirstResult = true }
         opensFirstResult = false
         guard let index = rows.firstIndex(where: { !$0.isHeader }) else { return }
-        open(rows[index], at: .now)
+        choose(rows[index])
+    }
+
+    /// Ends the search first: opening a series moves the focus there.
+    private func choose(_ row: Row) {
         onSearchDone?()
+        open(row, at: .now)
     }
 
     func name(at row: Int) -> String? { if case .channel(let channel) = rows[row] { channel.name } else { nil } }
 
     private func openSelectedResult() -> Bool {
         guard !shownQuery.isEmpty, rows.indices.contains(table.selectedRow) else { return false }
-        open(rows[table.selectedRow], at: .now)
-        onSearchDone?()
+        choose(rows[table.selectedRow])
         return true
     }
 
@@ -289,7 +293,10 @@ final class ChannelListViewController: NSViewController, NSTableViewDataSource, 
         guard rows.indices.contains(table.clickedRow) else { return }
         let row = rows[table.clickedRow]
         // Choosing the channel that is on again goes back to its picture.
-        if case .channel(let channel) = row, case .channel(let current) = session.now, current.id == channel.id { session.show(.watch) } else { open(row, at: .now) }
+        if case .channel(let channel) = row, case .channel(let current) = session.now, current.id == channel.id {
+            if case .failed = session.state { session.retry() }
+            session.show(.watch)
+        } else { open(row, at: .now) }
     }
 
     func tableViewSelectionDidChange(_: Notification) {

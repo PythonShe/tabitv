@@ -205,6 +205,7 @@ final class PlaybackPane: NSViewController {
         self.session = session
         super.init(nibName: nil, bundle: nil)
         preferredContentSize = NSSize(width: 640, height: 150)
+        session.observe(self) { [weak self] in if $0 == .state { self?.enhance.state = self?.session.player.enhances == true ? .on : .off } }
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }

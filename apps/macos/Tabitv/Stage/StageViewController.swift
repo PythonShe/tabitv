@@ -49,8 +49,8 @@ final class StageViewController: NSViewController {
         case .guide: if guide.parent == nil { addChild(guide); view.addSubview(guide.view, positioned: .below, relativeTo: video) }
         case .library: if library.parent == nil { addChild(library); view.addSubview(library.view, positioned: .below, relativeTo: video) }
         }
-        if guide.isViewLoaded { guide.view.isHidden = session.place != .guide }
-        if library.isViewLoaded { library.view.isHidden = session.place != .library }
+        if guide.isViewLoaded { guide.view.isHidden = session.place != .guide || welcome != nil }
+        if library.isViewLoaded { library.view.isHidden = session.place != .library || welcome != nil }
         let animates = view.window?.isVisible == true && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         NSAnimationContext.runAnimationGroup { context in
             context.duration = animates ? 0.25 : 0
@@ -100,12 +100,12 @@ final class StageViewController: NSViewController {
             let view = AddSourceView(session: session, style: .welcome)
             self.view.addSubview(view)
             welcome = view
-            layout()
+            arrange()
             view.focus()
         } else if !session.sources.isEmpty, let old = welcome {
             welcome = nil
             old.removeFromSuperview()
-            layout()
+            arrange()
         }
     }
 

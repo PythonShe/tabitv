@@ -134,7 +134,7 @@ final class LibraryViewController: NSViewController, NSCollectionViewDataSource,
             collection.reloadData()
             let isEmpty = kind == .movies ? movies.isEmpty : series.isEmpty
             empty.stringValue = kind == .movies ? String(localized: "No Movies") : String(localized: "No Series")
-            empty.isHidden = !isEmpty || !unfinished.isEmpty
+            empty.isHidden = !isEmpty || !unfinished.isEmpty || detail != nil
         }
     }
 

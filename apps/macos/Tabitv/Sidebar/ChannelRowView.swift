@@ -35,11 +35,11 @@ final class ChannelRowView: NSTableCellView {
 
     override func layout() {
         super.layout()
-        let w = bounds.width, right: CGFloat = 36
+        let w = bounds.width, right: CGFloat = 46
         logo.frame = CGRect(x: 4, y: 12, width: 44, height: 28)
         name.frame = CGRect(x: 58, y: hasGuide ? 8 : 17, width: max(0, w - 58 - right), height: 17)
         title.frame = CGRect(x: 58, y: 25, width: max(0, w - 58 - 6), height: 16)
-        number.frame = CGRect(x: w - 38, y: hasGuide ? 9 : 18, width: 34, height: 15)
+        number.frame = CGRect(x: w - 46, y: hasGuide ? 9 : 18, width: 42, height: 15)
         star.frame = CGRect(x: 40, y: 34, width: 11, height: 11)
         bar.frame = CGRect(x: 60, y: 44, width: max(0, w - 60 - 8), height: 2)
     }

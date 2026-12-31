@@ -69,10 +69,16 @@ final class Session {
     private(set) var sources: [Source] = []
     private(set) var activity: Set<Int64> = []
     /// Why nothing could even be opened; the player never heard of it.
-    private(set) var failure: StreamError?
-    private var lastChannel: Channel?
-    /// The last channel that really played, not one passed on the way.
+    private var failure: StreamError?
+    /// Chosen, but the player still has what was on before.
+    private var isTuning = false
+    /// Whether what is being tuned opens paused.
+    private var opensPaused = false
+    /// The last two channels that really played, not those passed on the way.
     private var tunedChannel: Channel?
+    private var channelBefore: Channel?
+    /// The group `channels` belongs to.
+    private var loadedSelection: Catalog.Selection?
     /// The film or episode the player has open.
     private var tunedTitle: Catalog.Title?
     /// Where a recording is about to go on.
@@ -103,6 +109,20 @@ final class Session {
         progressTimer?.tolerance = 2
     }
 
+    // MARK: State
+
+    /// What to show. A choice counts at once, whatever the player still does
+    /// with the one before.
+    var state: PlaybackState {
+        if now == nil { return .idle }
+        if let failure { return .failed(failure) }
+        return isTuning ? .opening : player.state
+    }
+
+    var isPaused: Bool { isTuning ? opensPaused : player.isPausedByUser }
+    /// Whether the play button offers to pause.
+    var isRunning: Bool { switch state { case .playing, .buffering, .opening: !isPaused; default: false } }
+
     // MARK: Events
 
     func observe(_ owner: AnyObject, _ handler: @escaping (Event) -> Void) {
@@ -116,12 +136,12 @@ final class Session {
         switch event {
         case .state(let state):
             send(.state)
-            if state == .ended { finished() }
+            if state == .ended, !isTuning { finished() }
         case .tracks:
             // Turning captions on or off counts for every channel.
             send(.tracks)
         case .aspect: send(.aspect)
-        case .canResume: retry()
+        case .canResume: if !isTuning { retry() }
         }
     }
 
@@ -179,6 +199,8 @@ final class Session {
                 Settings.selection = .all
             }
             reloadChannels()
+            await channelLoad?.value
+            await refreshCurrent()
         }
         if guide {
             await updateProgramme()
@@ -194,6 +216,7 @@ final class Session {
         await loadGroups()
         if case .group(let id) = selection, !groups.contains(where: { $0.id == id }) { selection = .all }
         channels = (try? await catalog.channels(in: selection)) ?? []
+        loadedSelection = selection
         hasLoadedChannels = true
         send(.channels)
         if Settings.resumesLastChannel, now == nil, let id = Settings.lastChannel, let channel = try? await catalog.channel(id), !channel.isMissing {
@@ -204,6 +227,9 @@ final class Session {
 
     private func loadSources() async {
         sources = (try? await catalog.sources()) ?? []
+        let ids = Set(sources.map(\.id))
+        if let channel = tunedChannel, !ids.contains(channel.sourceID) { tunedChannel = nil }
+        if let channel = channelBefore, !ids.contains(channel.sourceID) { channelBefore = nil }
         send(.sources)
     }
 
@@ -211,7 +237,21 @@ final class Session {
         guard let favorites = try? await catalog.channels(in: .favorites) else { return }
         let ids = Set(favorites.map(\.id))
         for index in channels.indices { channels[index].isFavorite = ids.contains(channels[index].id) }
-        if case .channel(var channel) = now { channel.isFavorite = ids.contains(channel.id); now = .channel(channel) }
+        if var channel = now?.channel { channel.isFavorite = ids.contains(channel.id); update(current: channel) }
+    }
+
+    /// The current channel may have got its guide, or another name.
+    private func refreshCurrent() async {
+        guard let id = now?.channel?.id, let fresh = try? await catalog.channel(id), now?.channel?.id == id else { return }
+        update(current: fresh)
+    }
+
+    private func update(current channel: Channel) {
+        switch now {
+        case .channel: now = .channel(channel)
+        case .recording(_, let programme): now = .recording(channel, programme)
+        default: break
+        }
     }
 
     private func loadGroups() async { groups = (try? await catalog.groups()) ?? [] }
@@ -235,16 +275,27 @@ final class Session {
     private func reloadChannels() {
         channelLoad?.cancel()
         channelLoad = Task {
-            let list = (try? await catalog.channels(in: selection)) ?? []
+            let selection = selection
+            var list = (try? await catalog.channels(in: selection)) ?? []
+            if selection == .recents, loadedSelection == .recents { list = Self.keepingOrder(of: channels, list) }
             let isNew = await Self.differ(list, channels)
             guard !Task.isCancelled else { return }
             // Keeping the old array tells the views at no cost that nothing
             // in it changed.
             if isNew { channels = list }
+            loadedSelection = selection
             hasLoadedChannels = true
-            if let current = now?.channel, let fresh = list.first(where: { $0.id == current.id }), case .channel = now { now = .channel(fresh) }
             send(.channels)
         }
+    }
+
+    /// Watching moves a channel to the top of the recents. Under somebody who
+    /// goes through that list, it would swap the same two channels forever.
+    private static func keepingOrder(of old: [Channel], _ new: [Channel]) -> [Channel] {
+        guard old.count == new.count else { return new }
+        let byID = Dictionary(uniqueKeysWithValues: new.map { ($0.id, $0) })
+        let kept = old.compactMap { byID[$0.id] }
+        return kept.count == new.count ? kept : new
     }
 
     @concurrent private static func differ(_ a: [Channel], _ b: [Channel]) async -> Bool { a != b }
@@ -253,19 +304,22 @@ final class Session {
 
     /// Shows the channel at once and connects when no other follows.
     func play(_ channel: Channel, at delay: TuneDelay = .soon) {
-        if case .channel(let current) = now, current.id == channel.id, player.state != .idle {
-            if case .failed = player.state { retry() }
+        if case .channel(let current) = now, current.id == channel.id, state != .idle {
+            if case .failed = state { retry() }
             return
         }
         saveProgress()
-        if let old = tunedChannel, old.id != channel.id { lastChannel = old }
         now = .channel(channel)
         programme = nil
         nextProgramme = nil
+        tune(channel, after: delay)
         send(.now)
         Task { await updateProgramme() }
-        tune(after: delay, as: .live) { [catalog] in try await catalog.playable(channel: channel.id) }
         Settings.lastChannel = channel.id
+    }
+
+    private func tune(_ channel: Channel, after delay: TuneDelay) {
+        tune(after: delay, as: .live) { [catalog] in try await catalog.playable(channel: channel.id) }
     }
 
     enum TuneDelay { case now, soon }
@@ -277,8 +331,8 @@ final class Session {
         now = .recording(channel, programme)
         self.programme = programme
         nextProgramme = nil
-        send(.now)
         tuneRecording(from: 0, after: .now)
+        send(.now)
     }
 
     /// Providers serve recordings as endless streams without a length, so
@@ -286,37 +340,36 @@ final class Session {
     private func tuneRecording(from offset: TimeInterval, after delay: TuneDelay = .soon, keepsPause: Bool = false) {
         guard case .recording(let channel, let programme) = now else { return }
         seekTarget = offset
-        tune(after: delay, as: .recording, paused: keepsPause && player.isPausedByUser) { [catalog] in try await catalog.playable(channel: channel.id, programme: programme, offset: offset) }
+        tune(after: delay, as: .recording, paused: keepsPause && isPaused) { [catalog] in try await catalog.playable(channel: channel.id, programme: programme, offset: offset) }
     }
 
     func play(_ movie: Movie) {
         saveProgress()
         now = .movie(movie)
-        clearProgramme()
         open(.movie(movie.id))
+        show(.watch)
     }
 
     func play(_ episode: Episode, of series: Series) {
         saveProgress()
         now = .episode(episode, series)
-        clearProgramme()
         open(.episode(episode.id))
-    }
-
-    private func open(_ title: Catalog.Title) {
-        tune(after: .now, title: title, as: .movie) { [catalog] in try await catalog.playable(title) }
-    }
-
-    private func clearProgramme() {
-        programme = nil
-        nextProgramme = nil
-        send(.now)
         show(.watch)
     }
 
-    private func tune(after delay: TuneDelay, title: Catalog.Title? = nil, as kind: Player.Item.Kind, paused: Bool = false, _ playable: @escaping @Sendable () async throws -> Playable?) {
+    /// - Parameter position: nil goes on where it was left.
+    private func open(_ title: Catalog.Title, at position: TimeInterval? = nil) {
+        programme = nil
+        nextProgramme = nil
+        tune(after: .now, title: title, at: position, as: .movie) { [catalog] in try await catalog.playable(title) }
+        send(.now)
+    }
+
+    private func tune(after delay: TuneDelay, title: Catalog.Title? = nil, at position: TimeInterval? = nil, as kind: Player.Item.Kind, paused: Bool = false, _ playable: @escaping @Sendable () async throws -> Playable?) {
         tuning?.cancel()
         failure = nil
+        isTuning = true
+        opensPaused = paused
         if kind != .recording { seekTarget = nil }
         // What still plays belongs to the title before.
         tunedTitle = nil
@@ -326,32 +379,36 @@ final class Session {
                 guard !Task.isCancelled else { return }
             }
             let found = try? await playable()
-            var startAt: TimeInterval = 0
-            if let title { startAt = (try? await catalog.resume(title)) ?? 0 }
+            var startAt = position ?? 0
+            if let title, position == nil { startAt = (try? await catalog.resume(title)) ?? 0 }
             guard !Task.isCancelled else { return }
             guard let found else {
-                player.stop()
                 failure = .notFound
+                isTuning = false
+                player.stop()
                 return send(.state)
             }
             recordingOffset = seekTarget ?? 0
             seekTarget = nil
             tunedTitle = title
-            player.play(Player.Item(StreamRequest(url: found.url, headers: found.headers), kind: kind, startAt: startAt), paused: paused)
-            if let channel = now?.channel { tunedChannel = channel }
+            isTuning = false
+            player.play(Player.Item(StreamRequest(url: found.url, headers: found.headers), kind: kind, startAt: startAt), paused: opensPaused)
+            if let channel = now?.channel, channel.id != tunedChannel?.id { (channelBefore, tunedChannel) = (tunedChannel, channel) }
             // Channels only passed by do not count as watched.
             guard case .channel(let channel) = now else { return }
             try? await Task.sleep(for: .seconds(10))
             guard !Task.isCancelled else { return }
             try? await catalog.markWatched(channel.id)
         }
+        send(.state)
     }
 
     func stop() {
         saveProgress()
         tuning?.cancel()
-        player.stop()
+        isTuning = false
         failure = nil
+        player.stop()
         tunedTitle = nil
         seekTarget = nil
         now = nil
@@ -368,6 +425,9 @@ final class Session {
         play(channels[target])
     }
 
+    /// From a channel the one before; from a film, or on the way through the
+    /// list, the one that was on.
+    private var lastChannel: Channel? { now?.channel?.id == tunedChannel?.id ? channelBefore : tunedChannel }
     func backToLastChannel() { lastChannel.map { play($0, at: .now) } }
     var hasLastChannel: Bool { lastChannel != nil }
 
@@ -375,40 +435,41 @@ final class Session {
 
     /// Pausing what is not running does nothing; playing it tries again.
     func setPaused(_ paused: Bool) {
-        let isRunning = switch player.state { case .failed, .ended, .idle: false; default: true }
-        if !isRunning ? !paused : player.isPausedByUser != paused { togglePause() }
+        let isOn = switch state { case .failed, .ended, .idle: false; default: true }
+        if !isOn ? !paused : isPaused != paused { togglePause() }
     }
 
     func togglePause() {
-        if failure != nil { return retry() }
-        switch player.state {
+        switch state {
         case .failed, .ended: retry()
-        case .idle: if case .channel(let c)? = now { now = nil; play(c, at: .now) }
+        case .idle: break
+        case _ where isTuning: opensPaused.toggle()
         default: player.setPaused(!player.isPausedByUser)
         }
         send(.state)
     }
 
+    /// Asks the catalog again, because the address or the login may have been
+    /// corrected since.
     func retry() {
+        // Nil for a title that never opened: the catalog knows where to go on.
+        let from: TimeInterval? = state == .ended ? 0 : tunedTitle == nil && now?.channel == nil ? nil : position
         switch now {
-        case .recording: tuneRecording(from: player.state == .ended ? 0 : position, after: .now)
-        case .channel(let channel) where failure != nil:
-            now = nil
-            play(channel, at: .now)
-        case .movie(let movie) where failure != nil: play(movie)
-        case .episode(let episode, let series) where failure != nil: play(episode, of: series)
+        case .recording: tuneRecording(from: from ?? 0, after: .now)
+        case .channel(let channel): tune(channel, after: .now)
+        case .movie(let movie): open(.movie(movie.id), at: from)
+        case .episode(let episode, _): open(.episode(episode.id), at: from)
         case nil: break
-        default: player.reload()
         }
     }
 
     /// Leaves a recording or a delayed picture for what is on right now.
     func goLive() {
         guard let channel = now?.channel else { return }
-        if case .recording = now { now = nil; play(channel, at: .now) } else { player.reload() }
+        if case .recording = now { play(channel, at: .now) } else { tune(channel, after: .now) }
     }
 
-    var isAtLiveEdge: Bool { now?.isLive == true && !player.isPausedByUser && player.liveDelay < 15 }
+    var isAtLiveEdge: Bool { now?.isLive == true && !isPaused && player.liveDelay < 15 }
 
     func skip(_ seconds: TimeInterval) {
         guard canSeek else { return }
@@ -466,6 +527,7 @@ final class Session {
     func toggleEnhance() {
         player.enhances.toggle()
         Settings.enhances = player.enhances
+        send(.state)
     }
 
     func selectSubtitle(_ id: Int?) {
@@ -534,14 +596,16 @@ final class Session {
         Task {
             let all = (try? await catalog.storedEpisodes(of: series.id)) ?? []
             guard let index = all.firstIndex(where: { $0.id == episode.id }), index + 1 < all.count, now == .episode(episode, series) else { return }
-            play(all[index + 1], of: series)
+            // Wherever the person is by now; only choosing one shows it.
+            now = .episode(all[index + 1], series)
+            open(.episode(all[index + 1].id))
         }
     }
 
     private func playNext(after programme: Programme, on channel: Channel) {
         Task {
             let following = try? await catalog.programmes([channel.id], from: programme.stop, to: programme.stop.addingTimeInterval(3600))[channel.id]?.first { $0.start >= programme.stop }
-            guard now == .recording(channel, programme) else { return }
+            guard case .recording(let current, programme) = now, current.id == channel.id else { return }
             if let following, following.start < .now { play(following, on: channel) } else { goLive() }
         }
     }

@@ -34,9 +34,16 @@ final class VideoView: NSView {
             layer?.cornerRadius = isTile ? 10 : 0
             shadow = isTile ? { let s = NSShadow(); s.shadowBlurRadius = 16; s.shadowColor = .black.withAlphaComponent(0.4); return s }() : nil
             if isTile { setControls(false) }
-            banner.isHidden = isTile
-            if !isTile, owesBanner, let now = session.now { banner.show(now, programme: session.programme) }
-            owesBanner = false
+            if isTile {
+                owesBanner = banner.isShown && session.state != .playing
+                banner.dismiss()
+            } else if owesBanner, let now = session.now {
+                owesBanner = false
+                banner.show(now, programme: session.programme)
+                if session.state == .playing { banner.hide(after: 2.5) }
+            }
+            setAccessibilityRole(isTile ? .button : .group)
+            setAccessibilityLabel(isTile ? String(localized: "Watch") : String(localized: "Video"))
             needsLayout = true
         }
     }
@@ -142,8 +149,8 @@ final class VideoView: NSView {
         case .state:
             controls.update()
             status.update()
-            if session.player.state == .playing { banner.hide(after: 2.5) }
-            if session.player.state == .paused || NSWorkspace.shared.isVoiceOverEnabled { setControls(true) } else { scheduleHide() }
+            if session.state == .playing { banner.hide(after: 2.5) }
+            if session.state == .paused || NSWorkspace.shared.isVoiceOverEnabled { setControls(true) } else { scheduleHide() }
         case .tracks, .volume, .sources: controls.update()
         case .aspect: needsLayout = true
         case .minute: controls.update()
@@ -172,7 +179,7 @@ final class VideoView: NSView {
     }
 
     private var mustStay: Bool {
-        session.player.state == .paused || controls.isBusy || NSWorkspace.shared.isVoiceOverEnabled
+        session.state == .paused || controls.isBusy || NSWorkspace.shared.isVoiceOverEnabled
     }
 
     private func scheduleHide() {
@@ -225,6 +232,7 @@ final class VideoView: NSView {
         if event.clickCount == 2 { window?.toggleFullScreen(nil) } else if !showsControls { pointerMoved() }
     }
 
+    override func accessibilityPerformPress() -> Bool { if isTile { onClickInTile?() }; return isTile }
     override func mouseUp(with event: NSEvent) { if isTile { onClickInTile?() } }
     override var mouseDownCanMoveWindow: Bool { !isTile }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { isTile }

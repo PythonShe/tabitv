@@ -1825,6 +1825,22 @@
         }
       }
     },
+    "The provider refused this video." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "提供元がこの動画を拒否しました。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "提供方拒绝了此视频。"
+          }
+        }
+      }
+    },
     "The server cannot be reached." : {
       "localizations" : {
         "ja" : {
@@ -1837,6 +1853,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "无法连接到服务器。"
+          }
+        }
+      }
+    },
+    "The server does not answer." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "サーバーが応答しません。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "服务器没有响应。"
           }
         }
       }
@@ -1869,6 +1901,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "用户名或密码错误。"
+          }
+        }
+      }
+    },
+    "The video cannot be reached." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "動画に接続できません。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法连接此视频。"
           }
         }
       }
@@ -1965,6 +2013,54 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此 Mac 未连接到互联网。"
+          }
+        }
+      }
+    },
+    "This video cannot be played." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この動画は再生できません。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法播放此视频。"
+          }
+        }
+      }
+    },
+    "This video is encrypted." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この動画は暗号化されています。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此视频已加密。"
+          }
+        }
+      }
+    },
+    "This video no longer exists." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この動画はもうありません。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此视频已不存在。"
           }
         }
       }

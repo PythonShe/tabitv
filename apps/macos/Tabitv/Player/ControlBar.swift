@@ -59,6 +59,7 @@ final class ControlBar: NSView {
             label.textColor = .white.withAlphaComponent(0.85)
         }
         remaining.alignment = .right
+        scrubber.onStep = { [session] in session.skip($0) }
         scrubber.onSeek = { [weak self] fraction in
             guard let self, let duration = self.session.duration else { return }
             self.session.seek(to: fraction * duration)
@@ -112,7 +113,7 @@ final class ControlBar: NSView {
 
     func update() {
         let player = session.player
-        let isPlaying = switch player.state { case .playing, .buffering, .opening: !player.isPausedByUser; default: false }
+        let isPlaying = session.isRunning
         let playLabel = isPlaying ? String(localized: "Pause") : String(localized: "Play")
         play.image = Self.symbol(isPlaying ? "pause.fill" : "play.fill", playLabel, 22)
         play.toolTip = playLabel
@@ -280,6 +281,7 @@ final class Scrubber: NSView {
     var isEnabled = false { didSet { if isEnabled != oldValue { needsDisplay = true } } }
     private(set) var isDragging = false
     var onSeek: ((Double) -> Void)?
+    var onStep: ((TimeInterval) -> Void)?
     var onDrag: (() -> Void)?
     private var isHovered = false { didSet { needsDisplay = true } }
 
@@ -292,6 +294,10 @@ final class Scrubber: NSView {
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+    override func accessibilityPerformIncrement() -> Bool { step(10) }
+    override func accessibilityPerformDecrement() -> Bool { step(-10) }
+    private func step(_ time: TimeInterval) -> Bool { if isEnabled { onStep?(time) }; return isEnabled }
+    override func isAccessibilityEnabled() -> Bool { isEnabled }
     override var mouseDownCanMoveWindow: Bool { false }
     override func mouseEntered(with _: NSEvent) { isHovered = true }
     override func mouseExited(with _: NSEvent) { isHovered = false }
