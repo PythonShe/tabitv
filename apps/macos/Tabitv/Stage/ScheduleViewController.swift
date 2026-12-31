@@ -1,13 +1,16 @@
 import AppKit
 import TabiCatalog
 
-/// What the current channel shows today, under its picture.
+/// What the current channel shows today, next to its picture.
 final class ScheduleViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
     private let session: Session
     private let table = KeyTableView()
     private var programmes: [Programme] = []
     private var channel: Channel?
     private var load: Task<Void, Never>?
+    /// True while loading, so that the picture settles only once.
+    private(set) var hasContent = false { didSet { if hasContent != oldValue { onChange?() } } }
+    var onChange: (() -> Void)?
 
     init(session: Session) {
         self.session = session
@@ -40,6 +43,7 @@ final class ScheduleViewController: NSViewController, NSTableViewDataSource, NST
         let scroll = NSScrollView()
         scroll.documentView = table
         scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
         scroll.drawsBackground = false
         scroll.contentInsets = NSEdgeInsets(top: 8, left: 0, bottom: 8, right: 0)
         scroll.automaticallyAdjustsContentInsets = false
@@ -49,6 +53,7 @@ final class ScheduleViewController: NSViewController, NSTableViewDataSource, NST
     private func reload() {
         guard isViewLoaded else { return }
         let next = session.now?.channel
+        if next?.id != channel?.id || next?.hasGuide != true { hasContent = next?.hasGuide == true }
         if next?.id != channel?.id { programmes = []; table.reloadData() }
         channel = next
         load?.cancel()
@@ -60,6 +65,7 @@ final class ScheduleViewController: NSViewController, NSTableViewDataSource, NST
             guard !Task.isCancelled else { return }
             let isFirst = programmes.isEmpty
             programmes = list
+            hasContent = !list.isEmpty
             table.reloadData()
             // Otherwise somebody may be reading elsewhere.
             if isFirst { scrollToNow() }

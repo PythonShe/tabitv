@@ -20,6 +20,7 @@ final class StageViewController: NSViewController {
         schedule = ScheduleViewController(session: session)
         super.init(nibName: nil, bundle: nil)
         addChild(schedule)
+        schedule.onChange = { [weak self] in self?.view.needsLayout = true }
         session.observe(self) { [weak self] event in
             switch event {
             case .place, .now: self?.arrange()
@@ -72,25 +73,41 @@ final class StageViewController: NSViewController {
         let top = bounds.height - safe.top
         let isWatching = session.place == .watch
         video.isTile = !isWatching
-        var frame = bounds
+        var frame = bounds, rest: CGRect?
         if !isWatching {
             let height = (320 / session.player.aspect).rounded()
             frame = CGRect(x: bounds.width - 336, y: 16, width: 320, height: min(240, height))
         } else if !isImmersive {
-            // Whole rows below the picture, or nothing.
-            let height = (bounds.width / session.player.aspect).rounded()
-            let isTight = top - height < 120 || session.now?.channel == nil
-            frame = isTight ? CGRect(x: 0, y: 0, width: bounds.width, height: top) : CGRect(x: 0, y: top - height, width: bounds.width, height: height)
+            (frame, rest) = Self.arrange(CGSize(width: bounds.width, height: top), aspect: session.player.aspect, hasSchedule: schedule.hasContent)
         }
         let inset = isWatching || session.now == nil ? 0 : frame.maxY + 16
         if guide.isViewLoaded { guide.bottomInset = inset }
         if library.isViewLoaded { library.bottomInset = inset }
         video.isHidden = session.now == nil && (!isWatching || welcome != nil)
         if isAnimating { video.animator().frame = frame } else { video.frame = frame }
-        schedule.view.frame = CGRect(x: 0, y: 0, width: bounds.width, height: max(0, frame.minY))
-        schedule.view.isHidden = !isWatching || isImmersive || frame.minY < 1
+        if let rest { schedule.view.frame = rest }
+        schedule.view.isHidden = rest == nil
         for child in [guide, library] as [NSViewController] where child.isViewLoaded { child.view.frame = CGRect(x: 0, y: 0, width: bounds.width, height: top) }
         welcome?.frame = CGRect(x: 0, y: 0, width: bounds.width, height: top)
+    }
+
+    /// The picture is as large as its shape allows, and the schedule gets the
+    /// side that is left over. Without a schedule, or with too little room for
+    /// one, the picture has everything and stands in the middle.
+    static func arrange(_ area: CGSize, aspect: Double, hasSchedule: Bool) -> (picture: CGRect, schedule: CGRect?) {
+        let all = CGRect(origin: .zero, size: area)
+        guard hasSchedule, aspect > 0 else { return (all, nil) }
+        let height = (area.width / aspect).rounded(), width = (area.height * aspect).rounded()
+        // Three rows, or titles long enough to read.
+        if area.height - height >= 120 {
+            let (below, picture) = all.divided(atDistance: area.height - height, from: .minYEdge)
+            return (picture, below)
+        }
+        if area.width - width >= 260 {
+            let (picture, beside) = all.divided(atDistance: width, from: .minXEdge)
+            return (picture, beside)
+        }
+        return (all, nil)
     }
 
     /// An empty app is one field to paste an address into.

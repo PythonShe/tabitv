@@ -224,6 +224,47 @@ import Testing
         await stand.close()
     }
 
+    @Test func thePictureGetsTheRoomItsShapeNeeds() {
+        func check(_ width: Double, _ height: Double, _ aspect: Double, schedule: Bool = true, _ picture: CGRect, _ rest: CGRect?, line: Int = #line) {
+            let made = StageViewController.arrange(CGSize(width: width, height: height), aspect: aspect, hasSchedule: schedule)
+            #expect(made.picture == picture && made.schedule == rest, "line \(line)")
+        }
+        let wide = 16.0 / 9
+        // No guide: everything, whatever the shape.
+        check(980, 748, wide, schedule: false, CGRect(x: 0, y: 0, width: 980, height: 748), nil)
+        // Below, beside, and beside an old programme.
+        check(980, 748, wide, CGRect(x: 0, y: 197, width: 980, height: 551), CGRect(x: 0, y: 0, width: 980, height: 197))
+        check(1500, 600, wide, CGRect(x: 0, y: 0, width: 1067, height: 600), CGRect(x: 1067, y: 0, width: 433, height: 600))
+        check(1100, 600, 4.0 / 3, CGRect(x: 0, y: 0, width: 800, height: 600), CGRect(x: 800, y: 0, width: 300, height: 600))
+        // Too little left on either side.
+        check(980, 600, wide, CGRect(x: 0, y: 0, width: 980, height: 600), nil)
+    }
+
+    /// Going from a channel with a guide to one without, in the real window.
+    @Test func thePictureTakesOverWithoutASchedule() async throws {
+        let stand = try await Stand(Stand.playlist)
+        let session = stand.session, stage = try #require(stand.stage)
+        // The second is in the guide, with nothing in it.
+        let with = session.channels[0], without = try #require(session.channels.first { $0.name == "東都テレビ" })
+        let table = try #require(stand.find(NSTableView.self, in: stage.view) { $0.accessibilityLabel() == String(localized: "Schedule") })
+        let schedule = try #require(table.enclosingScrollView), top = stage.view.bounds.height - stage.view.safeAreaInsets.top
+        session.play(with, at: .now)
+        #expect(await stand.wait { !schedule.isHidden && stage.video.frame.minY == schedule.frame.maxY && stage.video.frame.maxY == top })
+        await stand.settle(1)
+        await stand.shoot("fit-below")
+        session.play(without, at: .now)
+        #expect(await stand.wait { schedule.isHidden && stage.video.frame == CGRect(x: 0, y: 0, width: stage.view.bounds.width, height: top) })
+        await stand.settle(1)
+        await stand.shoot("fit-alone")
+        let window = try #require(stand.window.window)
+        window.setContentSize(NSSize(width: 1800, height: 700))
+        session.play(with, at: .now)
+        #expect(await stand.wait { !schedule.isHidden && stage.video.frame.height == stage.view.bounds.height - stage.view.safeAreaInsets.top && schedule.frame.minX == stage.video.frame.maxX })
+        await stand.settle(1)
+        await stand.shoot("fit-beside")
+        await stand.close()
+    }
+
     @Test func watchingAChannel() async throws {
         let stand = try await Stand(Stand.playlist)
         let session = stand.session

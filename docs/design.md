@@ -10,8 +10,10 @@ One window, one video view that lives as long as the window.
 - `NSSplitViewController`: the channel list (260-380 pt, 300 by default) and
   the stage (at least 500). Default 1280x800, minimum 800x500.
 - The stage shows Watch, Guide or Library.
-- Watch: the picture at the top in full width, this channel's schedule below.
-  With less than 120 pt left for the schedule, the picture takes everything.
+- Watch: the picture is as large as its shape allows. This channel's schedule
+  takes what is left, below the picture (from 120 pt) or beside it (from
+  260 pt). Without a schedule, or without room for one, the picture has the
+  whole stage and stands in the middle.
 - Sidebar hidden, or full screen: the picture fills the window and the title
   bar fades with the controls.
 - Guide and Library: the picture shrinks to a 320 pt tile at the bottom
