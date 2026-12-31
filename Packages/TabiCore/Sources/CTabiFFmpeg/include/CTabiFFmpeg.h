@@ -8,6 +8,7 @@
 #include <libavutil/hwcontext.h>
 #include <libavutil/hwcontext_videotoolbox.h>
 #include <libavutil/imgutils.h>
+#include <libavutil/mastering_display_metadata.h>
 #include <libavutil/opt.h>
 #include <libavutil/pixdesc.h>
 #include <libswresample/swresample.h>

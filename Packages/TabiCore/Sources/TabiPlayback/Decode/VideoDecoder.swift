@@ -145,6 +145,7 @@ final class VideoDecoder {
         var color = ColorInfo(frame: frame)
         if assumesHDColor, f.colorspace == AVCOL_SPC_UNSPECIFIED { color.matrix = .bt709 }
         color.attach(to: buffer)
+        if color.transfer == .pq { attachLightLevels(to: buffer) }
 
         let rate = context.map { av_q2d($0.pointee.framerate) } ?? 0
         var duration = TimeInterval(f.duration) / 1e6
@@ -162,6 +163,25 @@ final class VideoDecoder {
             displayAspect: Double(f.width) * ratio / Double(max(1, f.height)),
             color: color
         )
+    }
+
+    /// What the picture was mastered for, in the layout of the video standards
+    /// that CoreVideo expects: big-endian, green before blue before red.
+    private func attachLightLevels(to buffer: CVPixelBuffer) {
+        func bytes<T: FixedWidthInteger>(_ values: [T]) -> Data { values.reduce(into: Data()) { d, v in withUnsafeBytes(of: v.bigEndian) { d.append(contentsOf: $0) } } }
+        func units(_ r: AVRational, _ per: Double) -> Double { r.den == 0 ? 0 : (av_q2d(r) * per).rounded() }
+        if let data = av_frame_get_side_data(frame, AV_FRAME_DATA_MASTERING_DISPLAY_METADATA)?.pointee.data {
+            let m = UnsafeRawPointer(data).load(as: AVMasteringDisplayMetadata.self), p = m.display_primaries
+            if m.has_primaries != 0, m.has_luminance != 0 {
+                let points = [p.1.0, p.1.1, p.2.0, p.2.1, p.0.0, p.0.1, m.white_point.0, m.white_point.1].map { UInt16(clamping: Int(units($0, 50_000))) }
+                let light = [m.max_luminance, m.min_luminance].map { UInt32(clamping: Int(units($0, 10_000))) }
+                CVBufferSetAttachment(buffer, kCVImageBufferMasteringDisplayColorVolumeKey, (bytes(points) + bytes(light)) as CFData, .shouldPropagate)
+            }
+        }
+        if let data = av_frame_get_side_data(frame, AV_FRAME_DATA_CONTENT_LIGHT_LEVEL)?.pointee.data {
+            let l = UnsafeRawPointer(data).load(as: AVContentLightMetadata.self)
+            CVBufferSetAttachment(buffer, kCVImageBufferContentLightLevelInfoKey, bytes([UInt16(clamping: l.MaxCLL), UInt16(clamping: l.MaxFALL)]) as CFData, .shouldPropagate)
+        }
     }
 
     private func copyToPixelBuffer() -> CVPixelBuffer? {

@@ -1,3 +1,4 @@
+import CoreVideo
 import Foundation
 import Synchronization
 import Testing
@@ -34,6 +35,25 @@ import Testing
         #expect(w.frames.count > 135, "only \(w.frames.count) pictures in 5 s")
         #expect(w.engine.stats.framesLate <= 3)
         #expect(w.worstStepBack < 0.05)
+    }
+
+    @Test func hdrPicturesSayWhatTheyWereMasteredFor() async throws {
+        let body = try Data(contentsOf: Fixtures.make("hdr10.ts", [
+            "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30", "-t", "5", "-c:v", "libx265", "-preset", "ultrafast", "-pix_fmt", "yuv420p10le", "-x265-params",
+            "log-level=none:keyint=15:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(40000000,50):max-cll=3000,400",
+            "-f", "mpegts"]))
+        let server = try await FaultServer { _, _, _ in .init(body: body) }
+        let w = Watcher(engine(server.url()))
+        defer { w.stop() }
+        #expect(await w.wait(5) { !$0.frames.isEmpty })
+        let picture = try #require(w.frames.first?.frame)
+        #expect(picture.color.transfer == .pq)
+        let mastering = CVBufferCopyAttachment(picture.pixelBuffer, kCVImageBufferMasteringDisplayColorVolumeKey, nil) as? Data
+        let light = CVBufferCopyAttachment(picture.pixelBuffer, kCVImageBufferContentLightLevelInfoKey, nil) as? Data
+        func number(_ d: Data?, _ at: Int, _ size: Int) -> Int? { d.map { $0.dropFirst(at).prefix(size).reduce(0) { $0 << 8 | Int($1) } } }
+        #expect(mastering?.count == 24 && number(mastering, 0, 2) == 13250 && number(mastering, 8, 2) == 34000)
+        #expect(number(mastering, 16, 4) == 40_000_000 && number(mastering, 20, 4) == 50)
+        #expect(light?.count == 4 && number(light, 0, 2) == 3000 && number(light, 2, 2) == 400)
     }
 
     @Test func droppedConnectionsGoUnnoticed() async throws {
