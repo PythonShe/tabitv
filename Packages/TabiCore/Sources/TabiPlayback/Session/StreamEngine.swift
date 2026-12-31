@@ -174,7 +174,8 @@ final class StreamEngine: PlaybackEngine, @unchecked Sendable {
 
     var position: TimeInterval {
         let (target, started) = lock.withLock { (seekTarget, startTime != nil) }
-        return target ?? (started ? output.time : startAt)
+        // Wireless speakers sound late, and the clock waits for them below zero.
+        return target ?? (started ? max(0, output.time) : startAt)
     }
 
     var duration: TimeInterval? { lock.withLock { info?.duration } }
