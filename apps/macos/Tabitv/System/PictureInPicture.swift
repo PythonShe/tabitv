@@ -6,11 +6,13 @@ import TabiPlayback
 @MainActor
 final class PictureInPicture: NSObject {
     private let session: Session
-    private unowned let video: VideoView
+    private weak var video: VideoView?
     private var controller: AVPictureInPictureController?
     private var feed: PictureFeed?
     private var starting: Task<Void, Never>?
     private(set) var isActive = false
+    /// Opening it takes a picture, even while the window is hidden.
+    var needsPictures: Bool { controller != nil }
 
     var onChange: (() -> Void)?
 
@@ -34,11 +36,12 @@ final class PictureInPicture: NSObject {
         guard session.now != nil, AVPictureInPictureController.isPictureInPictureSupported() else { return }
         let feed = PictureFeed()
         self.feed = feed
-        video.showFeed(feed.layer)
+        video?.showFeed(feed.layer)
         session.player.feed = feed
         let made = AVPictureInPictureController(contentSource: .init(sampleBufferDisplayLayer: feed.layer, playbackDelegate: self))
         made.delegate = self
         controller = made
+        onChange?()
         // The system can agree before the layer has a picture, and then divides
         // by a picture size of zero.
         starting = Task { [weak self] in
@@ -49,7 +52,7 @@ final class PictureInPicture: NSObject {
                 if .now > end { self?.finish(); return }
             }
             made.startPictureInPicture()
-            try? await Task.sleep(until: end)
+            try? await Task.sleep(for: .seconds(5))
             guard !Task.isCancelled, let self, !isActive else { return }
             finish()
         }
@@ -60,10 +63,13 @@ final class PictureInPicture: NSObject {
     private func finish() {
         starting?.cancel()
         isActive = false
+        // It may be opening at this moment, and must not report to the next.
+        controller?.delegate = nil
+        controller?.stopPictureInPicture()
         controller = nil
         feed = nil
         session.player.feed = nil
-        video.showFeed(nil)
+        video?.showFeed(nil)
         onChange?()
     }
 }
@@ -81,7 +87,7 @@ extension PictureInPicture: @preconcurrency AVPictureInPictureControllerDelegate
     func pictureInPictureController(_: AVPictureInPictureController, restoreUserInterfaceForPictureInPictureStopWithCompletionHandler done: @escaping (Bool) -> Void) {
         session.show(.watch)
         NSApp.activate()
-        video.window?.makeKeyAndOrderFront(nil)
+        video?.window?.makeKeyAndOrderFront(nil)
         done(true)
     }
 }
