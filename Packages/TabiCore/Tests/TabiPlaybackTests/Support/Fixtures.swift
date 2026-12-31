@@ -27,7 +27,7 @@ enum Fixtures {
         }
     }
 
-    private static func ts(size: String = "640x360", seconds: Int, offset: Double = 0, tone: Int = 440) -> [String] {
+    static func ts(size: String = "640x360", seconds: Int, offset: Double = 0, tone: Int = 440) -> [String] {
         ["-f", "lavfi", "-i", "testsrc2=size=\(size):rate=30000/1001", "-f", "lavfi", "-i", "sine=frequency=\(tone):sample_rate=48000",
          "-t", "\(seconds)", "-c:v", "libx264", "-preset", "ultrafast", "-g", "15", "-bf", "0", "-b:v", "2M", "-pix_fmt", "yuv420p",
          "-c:a", "aac", "-ac", "2", "-output_ts_offset", "\(offset)", "-f", "mpegts"]

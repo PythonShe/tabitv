@@ -48,10 +48,22 @@ enum SourceSniffer {
 }
 
 extension SourceSniffer {
-    /// AVPlayer has no MPEG-2 decoder. When a playlist offers nothing else,
-    /// our own engine plays it.
-    static func needsOwnDecoder(_ playlist: String) -> Bool {
-        let variants = playlist.split(whereSeparator: \.isNewline).filter { $0.hasPrefix("#EXT-X-STREAM-INF") }
-        return !variants.isEmpty && variants.allSatisfy { $0.contains("mp2v") }
+    /// The untouched broadcast in a master playlist: MPEG-2, with the ARIB
+    /// captions and the second sound channel that every converted version
+    /// has lost. AVPlayer would never pick it, or show those.
+    ///
+    /// - Returns: its address, and whether there is another version for a
+    ///   line that cannot carry it.
+    static func broadcast(in playlist: String, at base: URL) -> (url: URL, hasOther: Bool)? {
+        let lines = playlist.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+        var best: (url: URL, bandwidth: Int)?, hasOther = false
+        for (index, line) in lines.enumerated() where line.hasPrefix("#EXT-X-STREAM-INF") {
+            // With its sound in a playlist of its own it is no broadcast.
+            guard line.contains("mp2v"), !line.contains("AUDIO=\""), let address = lines[(index + 1)...].first(where: { !$0.hasPrefix("#") }),
+                  let url = URL(string: address, relativeTo: base)?.absoluteURL else { hasOther = true; continue }
+            let bandwidth = line.firstMatch(of: /[:,]BANDWIDTH=(\d+)/).flatMap { Int($0.1) } ?? 0
+            if best == nil || bandwidth > best!.bandwidth { best = (url, bandwidth) }
+        }
+        return best.map { ($0.url, hasOther) }
     }
 }

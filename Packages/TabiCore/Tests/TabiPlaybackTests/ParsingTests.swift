@@ -33,11 +33,28 @@ import Testing
         #expect(SourceSniffer.kind(of: mostlyClear) == .transportStream)
     }
 
-    @Test func onlyAllMPEG2PlaylistsNeedOurDecoder() {
-        let mixed = "#EXTM3U\n#EXT-X-STREAM-INF:CODECS=\"mp2v.61\"\na\n#EXT-X-STREAM-INF:CODECS=\"hvc1\"\nb\n"
-        #expect(!SourceSniffer.needsOwnDecoder(mixed))
-        #expect(SourceSniffer.needsOwnDecoder("#EXTM3U\n#EXT-X-STREAM-INF:CODECS=\"mp2v.61\"\na\n"))
-        #expect(!SourceSniffer.needsOwnDecoder("#EXTM3U\n#EXTINF:4,\na.ts\n"))
+    @Test func thePhoneServiceNeverWins() {
+        let phone = Demuxer.Listed.video(height: 180), main = Demuxer.Listed.video(height: 1080), fresh = Demuxer.Listed.video(height: 0)
+        #expect(Demuxer.mainService([phone, .other, .other, main, .other, .other]) == 3 ..< 6)
+        #expect(Demuxer.mainService([main, .other, .other, phone, .other]) == 0 ..< 3)
+        #expect(Demuxer.mainService([.other, main, .other, fresh, .other]) == 0 ..< 3)
+        // Alone it is all there is, and two full pictures are a choice.
+        #expect(Demuxer.mainService([phone, .other]) == 0 ..< 2)
+        #expect(Demuxer.mainService([main, .other, main, .other]) == 0 ..< 4)
+        #expect(Demuxer.mainService([.other]) == 0 ..< 1)
+    }
+
+    @Test func findsTheBroadcastInAMasterPlaylist() throws {
+        let base = try #require(URL(string: "http://h/ch/index.m3u8?key=1"))
+        func find(_ text: String) -> (url: URL, hasOther: Bool)? { SourceSniffer.broadcast(in: text, at: base) }
+        let mixed = find("#EXTM3U\r\n#EXT-X-STREAM-INF:BANDWIDTH=14,CODECS=\"hvc1\"\r\na.m3u8\r\n#EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=99,BANDWIDTH=20,CODECS=\"mp2v.61\"\r\nmpeg2/b.m3u8\r\n")
+        #expect(mixed?.url.absoluteString == "http://h/ch/mpeg2/b.m3u8" && mixed?.hasOther == true)
+        let only = find("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=9,CODECS=\"mp2v.61\"\na\n#EXT-X-STREAM-INF:BANDWIDTH=20,CODECS=\"mp2v.61\"\n/b\n")
+        #expect(only?.url.absoluteString == "http://h/b" && only?.hasOther == false)
+        #expect(find("#EXTM3U\n#EXTINF:4,\na.ts\n") == nil)
+        #expect(find("#EXTM3U\n#EXT-X-STREAM-INF:CODECS=\"hvc1\"\na\n") == nil)
+        #expect(find("#EXTM3U\n#EXT-X-STREAM-INF:CODECS=\"mp2v.61\",AUDIO=\"a\"\na\n") == nil)
+        #expect(find("#EXTM3U\n#EXT-X-STREAM-INF:CODECS=\"mp2v.61\"") == nil)
     }
 }
 

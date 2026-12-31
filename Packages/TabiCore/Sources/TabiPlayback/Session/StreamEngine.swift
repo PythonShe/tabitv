@@ -29,6 +29,10 @@ final class StreamEngine: PlaybackEngine, @unchecked Sendable {
     private var timer: (any DispatchSourceTimer)?
     private let lock = NSLock()
 
+    /// There is a version of this source for slower lines. Set before the
+    /// engine starts.
+    var hasOtherVersion = false
+
     // Guarded by `lock`.
     private var opened: (reader: HTTPByteReader, response: HTTPByteReader.Response)?
     private var onEvent: (@Sendable (EngineEvent) -> Void)?

@@ -52,6 +52,9 @@ public final class Player {
     private var opening: Opening?
     /// Sources AVPlayer failed on, so that coming back to one is quick.
     private var needsOwnEngine: Set<URL> = []
+    /// Broadcasts the line could not carry; AVPlayer adapts.
+    private var needsSystemEngine: Set<URL> = []
+    private var stalls: [Date] = []
     /// Closing a connection and opening the next happen here, in order.
     private let transport = DispatchQueue(label: "tabitv.transport", qos: .userInitiated)
     private let monitor = NWPathMonitor()
@@ -74,7 +77,9 @@ public final class Player {
         isPaused = paused
         tracks = TrackSelection()
         setState(.opening)
-        load(item, preferring: needsOwnEngine.contains(item.request.url) ? .stream : nil)
+        stalls = []
+        let url = item.request.url
+        load(item, preferring: needsSystemEngine.contains(url) ? .system : needsOwnEngine.contains(url) ? .stream : nil)
     }
 
     public func stop() {
@@ -270,6 +275,8 @@ public final class Player {
         func stream(_ opened: (reader: HTTPByteReader, response: HTTPByteReader.Response)? = nil) -> any PlaybackEngine {
             StreamEngine(request: request, isLive: isLive, startAt: item.startAt, prefersSubtitles: subtitles, opened: opened)
         }
+        func system() -> any PlaybackEngine { SystemEngine(request: request, isLive: isLive, startAt: item.startAt, prefersSubtitles: subtitles) }
+        if route == .system { return .success(system()) }
         guard route == nil, ["http", "https"].contains(request.url.scheme?.lowercased()) else { return .success(stream()) }
         let reader = HTTPByteReader(request: request, kind: isLive ? nil : .finite)
         guard opening.adopt(reader) else { return .failure(.cancelled) }
@@ -282,8 +289,12 @@ public final class Player {
             case .hls:
                 let playlist = String(decoding: try reader.peek(256 << 10), as: UTF8.self)
                 reader.close()
-                if SourceSniffer.needsOwnDecoder(playlist) { return .success(stream()) }
-                return .success(SystemEngine(request: request, isLive: isLive, startAt: item.startAt, prefersSubtitles: subtitles))
+                if let broadcast = SourceSniffer.broadcast(in: playlist, at: response.url) {
+                    let engine = StreamEngine(request: StreamRequest(url: broadcast.url, headers: request.headers), isLive: isLive, startAt: item.startAt, prefersSubtitles: subtitles)
+                    engine.hasOtherVersion = broadcast.hasOther
+                    return .success(engine)
+                }
+                return .success(system())
             case .webPage:
                 reader.close()
                 return .failure(.notAStream)
@@ -323,6 +334,7 @@ public final class Player {
         switch event {
         case .state(let new):
             if case .failed(let error) = new, fallBack(after: error) { return }
+            if case .buffering = new, state == .playing, adaptAfterStall() { return }
             setState(new)
         case .tracks(let selection):
             tracks = selection
@@ -337,9 +349,25 @@ public final class Player {
     /// AVPlayer refuses some playlists our engine can play, and plays
     /// interlaced video without ever handing out a picture.
     private func fallBack(after error: StreamError) -> Bool {
+        if (engine as? StreamEngine)?.hasOtherVersion == true { return adapt() }
         guard let system = engine as? SystemEngine, !system.hasShownPicture, let item, error == .unsupported || error == .unreachable || error == .timedOut else { return false }
         needsOwnEngine.insert(item.request.url)
         load(item, preferring: .stream)
+        return true
+    }
+
+    /// The broadcast needs a line three times as fast as the other versions.
+    private func adaptAfterStall() -> Bool {
+        guard (engine as? StreamEngine)?.hasOtherVersion == true else { return false }
+        stalls = stalls.filter { $0.timeIntervalSinceNow > -120 } + [.now]
+        return stalls.count >= 3 && adapt()
+    }
+
+    private func adapt() -> Bool {
+        guard let item else { return false }
+        needsSystemEngine.insert(item.request.url)
+        setState(.buffering(reconnecting: true))
+        load(item, preferring: .system)
         return true
     }
 

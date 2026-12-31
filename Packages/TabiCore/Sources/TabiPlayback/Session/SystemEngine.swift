@@ -138,6 +138,12 @@ final class SystemEngine: NSObject, PlaybackEngine, AVPlayerItemLegibleOutputPus
         player.seek(to: CMTime(seconds: time, preferredTimescale: 600), toleranceBefore: .zero,
                     toleranceAfter: CMTime(seconds: 0.5, preferredTimescale: 600))
         captions.clear()
+        // At its end AVPlayer stands still until it is told to go on.
+        let (hasEnded, paused) = lock.withLock { (state == .ended, isPaused) }
+        if hasEnded {
+            setState(.buffering(reconnecting: false))
+            if !paused { player.play() }
+        }
     }
 
     func selectAudio(_ id: Int?) {

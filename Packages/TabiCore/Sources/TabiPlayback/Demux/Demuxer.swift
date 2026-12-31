@@ -293,7 +293,7 @@ final class Demuxer: @unchecked Sendable {
     private func refreshTracks() {
         guard let format else { return }
         signature = currentSignature()
-        let indexes = chosenProgram() ?? Array(0 ..< Int(format.pointee.nb_streams))
+        let indexes = withoutOneSeg(chosenProgram() ?? Array(0 ..< Int(format.pointee.nb_streams)))
         let chosen = Set(indexes)
         for i in 0 ..< Int(format.pointee.nb_streams) {
             format.pointee.streams[i]?.pointee.discard = chosen.contains(i) ? AVDISCARD_DEFAULT : AVDISCARD_ALL
@@ -358,6 +358,30 @@ final class Demuxer: @unchecked Sendable {
             if score > best?.score ?? 0 { best = (score, indexes) }
         }
         return best?.indexes
+    }
+
+    /// Inside HLS the services of a multiplex arrive as one flat list, in
+    /// the order of their tables, each led by its video.
+    private func withoutOneSeg(_ indexes: [Int]) -> [Int] {
+        guard let format else { return indexes }
+        let streams = indexes.map { index -> Listed in
+            guard let codec = format.pointee.streams[index]?.pointee.codecpar.pointee, codec.codec_type == AVMEDIA_TYPE_VIDEO else { return .other }
+            // Before its first picture a stream has no size yet, but only
+            // the main service is MPEG-2.
+            return .video(height: codec.height > 0 ? Int(codec.height) : codec.codec_id == AV_CODEC_ID_MPEG2VIDEO ? 1080 : 0)
+        }
+        return Self.mainService(streams).map { indexes[$0] }
+    }
+
+    enum Listed: Equatable { case video(height: Int), other }
+
+    static func mainService(_ streams: [Listed]) -> Range<Int> {
+        let starts = streams.indices.filter { streams[$0] != .other }
+        func height(_ start: Int) -> Int { if case .video(let height) = streams[start] { height } else { 0 } }
+        guard starts.count > 1, let main = starts.max(by: { height($0) < height($1) }), height(main) > 240,
+              starts.allSatisfy({ $0 == main || height($0) <= 240 }) else { return streams.indices }
+        // What comes before the first video belongs to it.
+        return (main == starts[0] ? 0 : main) ..< (starts.first { $0 > main } ?? streams.count)
     }
 
     // MARK: Nested IO (HLS playlists, segments, keys)

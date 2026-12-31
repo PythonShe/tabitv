@@ -424,4 +424,61 @@ import Testing
         #expect(player.state == .playing)
         await player.shutDown()
     }
+
+    /// A master playlist with the broadcast next to a converted version.
+    private func twoVersions(broadcastWorks: Bool) async throws -> FaultServer {
+        let folder = Fixtures.directory
+        let hls = ["-c", "copy", "-f", "hls", "-hls_time", "2", "-hls_list_size", "0", "-hls_segment_filename"]
+        let original = try Data(contentsOf: Fixtures.make("bs.m3u8", ["-i", Fixtures.broadcast().path] + hls + [folder.appending(path: "bs%d.ts").path]))
+        let converted = try Data(contentsOf: Fixtures.make("cv.m3u8", ["-i", Fixtures.make("live.ts", Fixtures.ts(seconds: 40)).path] + hls + [folder.appending(path: "cv%d.ts").path]))
+        let master = Data("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,CODECS=\"avc1.42c01e,mp4a.40.2\",RESOLUTION=640x360\ncv.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=20000000,CODECS=\"mp2v.61,mp4a.40.2\",RESOLUTION=1440x1080\nbs.m3u8\n".utf8)
+        return try await FaultServer { _, path, _ in
+            let type = "application/vnd.apple.mpegurl"
+            if path.contains("/bs"), !broadcastWorks { return .init(status: 404) }
+            return switch path {
+            case "/master.m3u8": .init(contentType: type, body: master, sendsLength: true)
+            case "/bs.m3u8": .init(contentType: type, body: original, sendsLength: true)
+            case "/cv.m3u8": .init(contentType: type, body: converted, sendsLength: true)
+            default: .init(body: (try? Data(contentsOf: folder.appending(path: String(path.dropFirst())))) ?? Data(), sendsLength: true)
+            }
+        }
+    }
+
+    @Test(arguments: [true, false]) func aBroadcastBesideAConvertedVersionComesFirst(works: Bool) async throws {
+        let server = try await twoVersions(broadcastWorks: works)
+        let player = Player()
+        player.setVolume(0, muted: true)
+        player.play(.init(StreamRequest(url: server.url("/master.m3u8")), kind: .recording))
+        let deadline = Date(timeIntervalSinceNow: 12)
+        while player.stats.framesShown < 20 || player.state != .playing, Date() < deadline {
+            _ = player.frameSource?.nextFrame(hostTime: CFTimeInterval(DispatchTime.now().uptimeNanoseconds) / 1e9, halfRefresh: 0.004)
+            try await Task.sleep(for: .milliseconds(8))
+        }
+        #expect(player.state == .playing)
+        #expect(player.stats.engine == (works ? "FFmpeg" : "AVPlayer"))
+        #expect(player.stats.height == (works ? 1080 : 360))
+        await player.shutDown()
+    }
+
+    /// AVPlayer stands still at the end until it is told to go on.
+    @Test func aFinishedHLSFilmPlaysOnAfterASeek() async throws {
+        let server = try await twoVersions(broadcastWorks: true)
+        let player = Player()
+        player.setVolume(0, muted: true)
+        player.play(.init(StreamRequest(url: server.url("/cv.m3u8")), kind: .movie, startAt: 38))
+        func wait(_ state: PlaybackState) async throws -> Bool {
+            let deadline = Date(timeIntervalSinceNow: 10)
+            while player.state != state, Date() < deadline {
+                _ = player.frameSource?.nextFrame(hostTime: CFTimeInterval(DispatchTime.now().uptimeNanoseconds) / 1e9, halfRefresh: 0.004)
+                try await Task.sleep(for: .milliseconds(8))
+            }
+            return player.state == state
+        }
+        #expect(try await wait(.ended))
+        #expect(player.stats.engine == "AVPlayer")
+        player.seek(to: 10)
+        #expect(try await wait(.playing))
+        #expect(player.position < 20)
+        await player.shutDown()
+    }
 }
