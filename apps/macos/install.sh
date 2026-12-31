@@ -4,10 +4,6 @@
 set -o pipefail
 cd "${0:A:h}"
 app=/Applications/tabitv.app
-if pgrep -f "^$app/" >/dev/null; then
-    echo "tabitv is running; quit it first" >&2
-    exit 1
-fi
 # The team is the certificate's organisational unit; it stays out of the
 # repository.
 team=$(security find-certificate -c "Developer ID Application" -p |
@@ -24,5 +20,9 @@ xcodebuild -project Tabitv.xcodeproj -scheme Tabitv -configuration Release -deri
     grep -E "^/.*(error|warning):|^error:|^\*\* BUILD" | sort -u || exit 1
 built=DerivedData/Signed/Build/Products/Release/tabitv.app
 codesign --verify --deep --strict "$built" || exit 1
+if pgrep -f "^$app/" >/dev/null; then
+    echo "tabitv is running; quit it and run this again" >&2
+    exit 1
+fi
 rm -rf "$app"
 ditto "$built" "$app" && echo "installed $app"
