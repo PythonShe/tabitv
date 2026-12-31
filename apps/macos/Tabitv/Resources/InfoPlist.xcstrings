@@ -1,0 +1,20 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "NSLocalNetworkUsageDescription" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "tabitv plays channels from tuner servers in your home network." } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "ご自宅のネットワークにあるチューナーサーバーのチャンネルを再生します。" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "用于播放家庭网络中调谐器服务器的频道。" } }
+      }
+    },
+    "Playlist" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Playlist" } },
+        "ja" : { "stringUnit" : { "state" : "translated", "value" : "プレイリスト" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "播放列表" } }
+      }
+    }
+  },
+  "version" : "1.0"
+}
