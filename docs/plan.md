@@ -1,6 +1,6 @@
 # Plan
 
-Decided 2026-12-31. Nothing here is built yet.
+Decided 2026-12-31. Steps 1 to 3 of the build order are done; mobile is open.
 
 ## Scope
 
@@ -19,13 +19,18 @@ trackers, media servers, a user-facing engine picker.
 Our own, on mainstream parts.
 
 ```
-raw TS, movies -> FFmpeg -> VideoToolbox --\
-                                            +-> Metal renderer -> screen
-HLS            -> AVPlayer (frame output) --/
+raw TS, movies -> FFmpeg -> VideoToolbox or software --\
+                                                        +-> Metal renderer
+HLS            -> AVPlayer (frame output) --------------/
 ```
 
+- MPEG-2 and interlaced H.264, most of Japanese broadcast video, decode in
+  software: Apple silicon has no decoder for either. Everything else goes
+  through VideoToolbox.
+- Order of the picture stages: deinterlace, noise, super resolution, scale.
+
 - One Metal renderer for both paths: deinterlace, enhance, upscale, HDR.
-- AVPlayer handles HLS and AirPlay. When it cannot play a stream, FFmpeg
+- AVPlayer handles HLS. When it cannot play a stream, FFmpeg
   takes over.
 - Most of the work is audio/video sync, broken timestamps, reconnects and
   deinterlacing.
@@ -40,6 +45,12 @@ Enhancement by source height:
 
 No frame interpolation. Each step drops out when the Mac cannot keep up with
 the frame rate.
+
+For Japanese television: ARIB captions, dual mono audio with a choice of
+language, film cadence detection for 1080i, broadcast marks in titles, search
+by reading, and a guide day that starts at 04:00.
+
+Not covered: DASH, and ARIB superimposed text.
 
 ## Data
 

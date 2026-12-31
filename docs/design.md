@@ -46,6 +46,8 @@ Letters go by key code, so a Japanese input method does not swallow them.
 
 ## Channel list
 
+- The group button and the search field stand on top of the list, not in the
+  toolbar, and leave with it.
 - Rows of 52 pt: logo, name, current programme, progress, number. Text starts
   at the same x with or without a logo, and the number has its own column.
 - A click or an arrow key tunes. Favorite is Cmd-D or the context menu.

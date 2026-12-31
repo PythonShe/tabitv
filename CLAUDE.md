@@ -12,6 +12,24 @@ core. For a closed group, not published.
 - Prefer Apple frameworks. Third-party code is mainstream and maintained, or
   we write it ourselves.
 
+## Layout
+
+- `Packages/TabiCore`: `TabiPlayback` (engine), `TabiCatalog` (sources,
+  guide, search, history), `tabiprobe` (plays a stream without a window).
+- `apps/macos`: the app. `project.yml` makes the Xcode project, `Info.plist`
+  and entitlements; none of those is committed.
+- `scripts/build-vendor.sh`: FFmpeg (LGPL) and libaribcaption, needed once
+  before anything builds.
+
+## Commands
+
+- `swift test --package-path Packages/TabiCore`
+- `apps/macos/build.sh [Release]`
+- `apps/macos/test.sh`; with `TABITV_SHOTS=<folder>` it also writes a picture
+  of every screen.
+- `tabiprobe <seconds>` reads the address from stdin, never from an argument.
+- `TABITV_DATA=<folder>` lets the app run on other data.
+
 ## Rules
 
 - The main thread never waits on network, disk, parsing, a database or a
