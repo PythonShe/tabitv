@@ -181,8 +181,8 @@ import Testing
         #expect(stand.window.pip.isActive)
         stand.window.togglePictureInPicture(nil)
         // Closing is animated, which needs a screen that is on.
-        if window.occlusionState.contains(.visible) {
-            #expect(await stand.wait { !stand.window.pip.isActive && session.player.feed == nil })
+        if Stand.isScreenOn {
+            #expect(await stand.wait(15) { !stand.window.pip.isActive && session.player.feed == nil })
         }
         await stand.close()
     }
@@ -203,13 +203,21 @@ import Testing
         #expect(split.splitViewItems[0].isCollapsed)
         (window.delegate as? MainWindowController)?.windowDidFailToEnterFullScreen(window)
         #expect(!split.splitViewItems[0].isCollapsed)
+        // A toggle in the middle of the change is ignored, and the change takes
+        // seconds for an app in the background.
+        final class Ear: NSObject { var heard: Set<NSNotification.Name> = []; @objc func hear(_ note: Notification) { heard.insert(note.name) } }
+        let ear = Ear()
+        for name in [NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification] {
+            NotificationCenter.default.addObserver(ear, selector: #selector(Ear.hear(_:)), name: name, object: window)
+        }
         window.toggleFullScreen(nil)
-        await stand.settle(3)
-        if window.styleMask.contains(.fullScreen) {
+        let entered = await stand.wait(Stand.isScreenOn ? 15 : 3) { ear.heard.contains(NSWindow.didEnterFullScreenNotification) }
+        #expect(entered || !Stand.isScreenOn)
+        if entered {
             #expect(split.splitViewItems[0].isCollapsed && stage.isImmersive)
             #expect(stage.video.frame.width == window.frame.width)
             window.toggleFullScreen(nil)
-            #expect(await stand.wait { !window.styleMask.contains(.fullScreen) })
+            #expect(await stand.wait(15) { ear.heard.contains(NSWindow.didExitFullScreenNotification) })
         }
         #expect(await stand.wait { !split.splitViewItems[0].isCollapsed && !stage.isImmersive })
         #expect(session.state == .playing)

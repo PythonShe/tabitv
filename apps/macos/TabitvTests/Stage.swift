@@ -34,6 +34,9 @@ final class Stand {
     static func playlist(_ root: URL) -> Source { Source(kind: .playlist, name: "テスト", url: root.absoluteString + "/list.m3u") }
     static func account(_ root: URL) -> Source { Source(kind: .xtream, name: "Account", url: root.absoluteString, username: "user", password: "secret") }
 
+    /// Behind a locked screen the system does not finish its animations.
+    static var isScreenOn: Bool { (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool != true }
+
     func close() async {
         await session.shutDown()
         window.close()
