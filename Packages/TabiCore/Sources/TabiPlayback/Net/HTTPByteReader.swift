@@ -194,15 +194,20 @@ final class HTTPByteReader: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         condition.unlock()
     }
 
-    /// Skips the current retry delay, for when the network just came back.
+    /// The network just came back, or the Mac woke up. Skips the current
+    /// retry delay, and a connection that stays silent now is a dead one that
+    /// nobody closed.
     func retryNow() {
         condition.withLock {
             skipDelay = true
+            isSuspect = true
+            lastByteAt = min(lastByteAt, now() - limits.stall + 1)
             condition.broadcast()
         }
     }
 
     private var skipDelay = false
+    private var isSuspect = false
 
     // MARK: Connection (condition held)
 
@@ -220,6 +225,7 @@ final class HTTPByteReader: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         suspended = false
         connectedAt = nil
         skipBytes = 0
+        isSuspect = false
         lastByteAt = now()
         let task = session.dataTask(with: urlRequest)
         task.delegate = self
@@ -324,7 +330,7 @@ final class HTTPByteReader: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         position += Int64(count)
         if suspended, buffered <= limits.lowWater {
             suspended = false
-            lastByteAt = now()
+            lastByteAt = now() - (isSuspect ? limits.stall - 1 : 0)
             task?.resume()
         }
     }
@@ -379,6 +385,7 @@ final class HTTPByteReader: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         condition.lock()
         defer { condition.unlock() }
         guard dataTask === task, !cancelled else { return }
+        isSuspect = false
         lastByteAt = now()
         _bytesReceived += Int64(data.count)
         var data = data

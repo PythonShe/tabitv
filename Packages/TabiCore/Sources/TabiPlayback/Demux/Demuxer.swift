@@ -44,7 +44,18 @@ final class Demuxer: @unchecked Sendable {
     private let patience: TimeInterval
     /// FFmpeg reads a playlist that no longer moves for many minutes. Opened
     /// again it sometimes does move, so there are a few goes at it.
-    private var isStale: Bool { staleSince.map { ProcessInfo.processInfo.systemUptime - $0 > patience / 3 } ?? false }
+    private var isStale: Bool { staleSince.map { ProcessInfo.processInfo.systemUptime - $0 > round } ?? false }
+    private var round: TimeInterval { max(patience / 3, segmentLength * 1.5) }
+    /// The longest a playlist says its segments are. A healthy channel is
+    /// silent for that long, and opened again it repeats three of them.
+    private var segmentLength: TimeInterval = 0 {
+        didSet { mapper.limits.replayWindow = max(TimelineMapper.Limits().replayWindow, segmentLength * 4) }
+    }
+
+    private func noteSegments(_ playlist: Data) {
+        guard let found = String(decoding: playlist, as: UTF8.self).firstMatch(of: /#EXT-X-TARGETDURATION:(\d+)/), let length = TimeInterval(found.1) else { return }
+        segmentLength = max(segmentLength, min(length, 120))
+    }
     private var seenReconnects = 0
     private var fileStart: TimeInterval = 0
     private var hasPacket = false
@@ -92,6 +103,10 @@ final class Demuxer: @unchecked Sendable {
     /// - Parameter opened: a connection the caller already made while finding
     ///   out what the source is. A provider may allow only one.
     func open(using opened: (reader: HTTPByteReader, response: HTTPByteReader.Response)? = nil) throws(StreamError) {
+        // FFmpeg also looks for a first picture in a playlist whose segments
+        // are gone, for minutes.
+        staleSince = wantsLive ? ProcessInfo.processInfo.systemUptime : nil
+        defer { staleSince = nil }
         guard let context = avformat_alloc_context() else { throw .unsupported }
         format = context
         context.pointee.interrupt_callback = AVIOInterruptCB(callback: { opaque in
@@ -128,7 +143,9 @@ final class Demuxer: @unchecked Sendable {
             if wantsLive {
                 // Servers send lengths and range headers with endless
                 // streams too, and playlists without a length.
-                switch SourceSniffer.kind(of: try reader.peek(2048)) {
+                let head = try reader.peek(2048)
+                noteSegments(head)
+                switch SourceSniffer.kind(of: head) {
                 case .transportStream, .scrambled: bridge.treatAsLive()
                 case .hls: reader.treat(as: .finite)
                 case .webPage, .other: break
@@ -190,6 +207,7 @@ final class Demuxer: @unchecked Sendable {
         let now = ProcessInfo.processInfo.systemUptime, begin = stuckSince ?? now, before = (info: info, tracks: tracks)
         stuckSince = begin
         staleSince = nil
+        let patience = max(patience, round * 2)
         guard now - begin <= patience else { return false }
         var pause: TimeInterval = 0.5
         while true {
@@ -505,6 +523,7 @@ final class Demuxer: @unchecked Sendable {
             guard let bridge = IOBridge(reader: reader, response: response, pool: pool, end: end.map { $0 - start },
                                         decryptor: decryptor), let io = bridge.context else { return TABI_ERROR_EXIT }
             nested[io] = bridge
+            if wantsLive, parsed.pathExtension.lowercased().hasPrefix("m3u") || response.mimeType?.lowercased().contains("mpegurl") == true, let head = try? reader.peek(2048) { noteSegments(head) }
             out.pointee = io
             return 0
         } catch {
@@ -520,7 +539,9 @@ final class Demuxer: @unchecked Sendable {
     }
 
     private func error(for status: Int32, fallback: StreamError) -> StreamError {
-        if pool.isClosed || status == TABI_ERROR_EXIT { return .cancelled }
+        if pool.isClosed { return .cancelled }
+        if isStale { return .timedOut }
+        if status == TABI_ERROR_EXIT { return .cancelled }
         return main?.lastError ?? fallback
     }
 }

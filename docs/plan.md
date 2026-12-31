@@ -37,7 +37,8 @@ HLS            -> AVPlayer (frame output) --------------/
   to start, or after three stalls, AVPlayer takes over with the other
   versions for half an hour, or until the network changes.
 - A live playlist that goes away or stops moving is opened again for a
-  minute before the channel counts as over.
+  minute, longer with long segments, before the channel counts as over.
+- After waking, a connection that stays silent for a second is replaced.
 - WebVTT captions are read from their samples. As attributed strings they
   make AVFoundation grow by 15 MB a minute.
 - Most of the work is audio/video sync, broken timestamps, reconnects and

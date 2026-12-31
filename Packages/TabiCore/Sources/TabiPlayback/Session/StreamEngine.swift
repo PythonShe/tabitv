@@ -252,7 +252,8 @@ final class StreamEngine: PlaybackEngine, @unchecked Sendable {
                     // What is buffered still plays, and the timer reports the
                     // failure when it runs out. Until then a seek may help.
                     if error == .cancelled { return lock.withLock { hasReachedEnd = true } }
-                    lock.withLock { failure = error }
+                    // Looking for the playlist again may have said why.
+                    lock.withLock { failure = failure ?? error }
                     finishReading()
                 }
             }

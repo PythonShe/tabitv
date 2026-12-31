@@ -326,6 +326,61 @@ import Testing
         #expect(w.engine.position < 7)
     }
 
+    /// The list is still there and what it lists is not.
+    @Test func aPlaylistWithoutItsSegmentsIsGivenUp() async throws {
+        let list = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:0\n" + (0 ..< 3).map { "#EXTINF:4.0,\n/\($0).ts\n" }.joined()
+        let server = try await FaultServer { _, path, _ in
+            path.hasSuffix(".ts") ? .init(status: 404) : .init(contentType: "application/vnd.apple.mpegurl", body: Data(list.utf8), sendsLength: true)
+        }
+        var limits = StreamEngine.Limits()
+        limits.playlistPatience = 6
+        let w = Watcher(engine(server.url("/live.m3u8"), limits: limits))
+        defer { w.stop() }
+        #expect(await w.wait(15) { if case .failed = $0.states.last { true } else { false } })
+    }
+
+    /// Its next segment comes later than a dead playlist is given.
+    @Test func longSegmentsAreNotTakenForADeadPlaylist() async throws {
+        let whole = try Fixtures.live(), cut = whole.count / 188 / 5 * 188
+        let began = ProcessInfo.processInfo.systemUptime, lists = NSLock()
+        nonisolated(unsafe) var firsts = 0
+        let server = try await FaultServer { _, path, _ in
+            if path.hasSuffix(".ts") {
+                let i = Int(path.dropFirst().dropLast(3))!
+                if i == 0 { lists.withLock { firsts += 1 } }
+                return .init(body: whole.dropFirst(i * cut).prefix(cut), sendsLength: true)
+            }
+            let count = min(5, 1 + Int((ProcessInfo.processInfo.systemUptime - began) / 7))
+            let list = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:8\n#EXT-X-MEDIA-SEQUENCE:0\n" + (0 ..< count).map { "#EXTINF:8.0,\n/\($0).ts\n" }.joined()
+            return .init(contentType: "application/vnd.apple.mpegurl", body: Data(list.utf8), sendsLength: true)
+        }
+        var limits = StreamEngine.Limits()
+        limits.playlistPatience = 6
+        let w = Watcher(engine(server.url("/live.m3u8"), limits: limits))
+        defer { w.stop() }
+        #expect(await w.wait(22) { $0.engine.position > 15 })
+        #expect(lists.withLock { firsts } == 1)
+    }
+
+    /// Asleep, the Mac loses its connections without being told. Waiting for
+    /// silence to be noticed would leave a frozen picture.
+    @Test func wakingReplacesADeadConnection() async throws {
+        let body = try Fixtures.live(), rate = Double(body.count) / 40
+        let server = try await FaultServer { n, _, _ in
+            .init(body: body, start: n == 1 ? 0 : Int(rate * 4) / 188 * 188, rate: rate, burst: Int(rate * 2), stallAfter: n == 1 ? Int(rate * 4) : nil)
+        }
+        var network = HTTPByteReader.Limits()
+        network.stall = 30
+        let w = Watcher(StreamEngine(request: StreamRequest(url: server.url()), isLive: true, network: network))
+        defer { w.stop() }
+        #expect(await w.wait(8) { $0.states.contains(.buffering(reconnecting: false)) || $0.engine.position > 3 })
+        #expect(server.connections == 1)
+        w.engine.networkCameBack()
+        #expect(await w.wait(4) { _ in server.connections == 2 })
+        let time = w.engine.position
+        #expect(await w.wait(6) { $0.engine.position > time + 3 && $0.states.last == .playing })
+    }
+
     /// FFmpeg used to close our reader as if it were its own.
     @Test func headersWithoutABodyDoNoHarm() async throws {
         let server = try await FaultServer { _, _, _ in .init(contentType: "application/vnd.apple.mpegurl", body: Data(count: 4000), dropAfter: 0, sendsLength: true) }
