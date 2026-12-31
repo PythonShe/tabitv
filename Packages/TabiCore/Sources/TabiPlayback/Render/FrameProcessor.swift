@@ -20,7 +20,8 @@ final class FrameProcessor {
     private var load = LoadMeter()
 
     /// What the stages are doing, for the debug overlay and tests.
-    private(set) var activeStages: [String] = []
+    var activeStages: [String] { (deinterlacer?.isFollowing == true ? ["motion"] : []) + filters }
+    private var filters: [String] = []
     var isFilm: Bool { deinterlacer?.cadence.isFilm ?? false }
 
     func reset() {
@@ -31,11 +32,10 @@ final class FrameProcessor {
 
     func process(_ frame: VideoFrame, output: (VideoFrame) -> Void) {
         let start = ProcessInfo.processInfo.systemUptime
-        var made = 0
-        for picture in deinterlacer?.process(frame) ?? [frame] {
-            enhance(picture) { output($0); made += 1 }
-        }
-        load.note(work: ProcessInfo.processInfo.systemUptime - start - load.waiting, media: frame.duration)
+        deinterlacer?.followsMotion = settings.enhance && frame.color.transfer == .sdr && load.level < 2
+        for picture in deinterlacer?.process(frame) ?? [frame] { enhance(picture, output: output) }
+        load.note(work: ProcessInfo.processInfo.systemUptime - start - load.waiting, media: frame.duration,
+                  followsMotion: deinterlacer?.isFollowing ?? false)
         load.waiting = 0
     }
 
@@ -48,11 +48,11 @@ final class FrameProcessor {
     func noteWaiting(_ time: TimeInterval) { load.waiting += time }
 
     private func enhance(_ frame: VideoFrame, output: (VideoFrame) -> Void) {
-        guard settings.enhance, frame.color.transfer == .sdr, load.level < 2 else {
+        guard settings.enhance, frame.color.transfer == .sdr, load.level < 3 else {
             for held in noise?.finish() ?? [] { output(held) }
             noise = nil
             upscaler = nil
-            activeStages = []
+            filters = []
             output(frame)
             return
         }
@@ -75,7 +75,7 @@ final class FrameProcessor {
             output(upscale(frame))
         }
         if upscaler != nil { stages.append("superres") }
-        activeStages = stages
+        filters = stages
     }
 
     private func upscale(_ frame: VideoFrame) -> VideoFrame {
@@ -95,7 +95,8 @@ final class FrameProcessor {
 
 /// Watches whether processing keeps up and says how much to leave out.
 struct LoadMeter {
-    /// 0 everything runs, 1 no noise filter, 2 no enhancement at all.
+    /// 0 everything runs, 1 no noise filter, 2 no motion search either, 3 no
+    /// enhancement at all.
     private(set) var level = 0
     var waiting: TimeInterval = 0
     private var average = 0.0
@@ -107,7 +108,7 @@ struct LoadMeter {
         waiting = 0
     }
 
-    mutating func note(work: TimeInterval, media: TimeInterval) {
+    mutating func note(work: TimeInterval, media: TimeInterval, followsMotion: Bool) {
         guard media > 0 else { return }
         average = average * 0.95 + (work / media) * 0.05
         samples += 1
@@ -116,8 +117,9 @@ struct LoadMeter {
             if samples == 90 { average = work / media }
             return
         }
-        if average > 0.8, level < 2 {
-            level += 1
+        if average > 0.8, level < 3 {
+            // Without fields there is no motion search to leave out.
+            level += level == 1 && !followsMotion ? 2 : 1
             samples = 0
         }
     }

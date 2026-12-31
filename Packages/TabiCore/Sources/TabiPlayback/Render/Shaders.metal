@@ -154,6 +154,148 @@ kernel void deinterlace(texture2d<float, access::read> previous [[texture(0)]],
     output.write(float4(saturate(value), 0, 1), g);
 }
 
+// MARK: Following motion
+
+struct FollowParams {
+    uint keep;        // lines that were sent
+    float good, bad;  // mean error of a match that is taken whole, and of one that is not taken
+};
+
+constexpr sampler pixel_sampler(filter::linear, address::clamp_to_edge, coord::pixel);
+
+static inline float4 cubic(float t) {
+    return float4(((-0.5 * t + 1) * t - 0.5) * t, (1.5 * t - 2.5) * t * t + 1, ((-1.5 * t + 2) * t + 0.5) * t, (0.5 * t - 0.5) * t * t);
+}
+
+/// Sharper than the sampler's straight lines, which would soften a picture
+/// more each time it is moved.
+static float moved(texture2d<float, access::sample> t, float2 at) {
+    float2 q = at - 0.5, b = floor(q), f = q - b;
+    int2 limit = int2(t.get_width(), t.get_height()) - 1;
+    float4 wx = cubic(f.x), wy = cubic(f.y);
+    float sum = 0;
+    for (int j = 0; j < 4; j++)
+        for (int i = 0; i < 4; i++)
+            sum += wx[i] * wy[j] * t.read(uint2(clamp(int2(b) + int2(i - 1, j - 1), int2(0), limit))).r;
+    return sum;
+}
+
+/// Mean error of a vector around a pixel, on lines that were really sent.
+static float mismatch(texture2d<float, access::sample> current, texture2d<float, access::sample> other, int2 g, float2 v) {
+    int2 limit = int2(current.get_width(), current.get_height()) - 1;
+    float sum = 0;
+    for (int j = -3; j <= 3; j += 2)
+        for (int i = -4; i <= 4; i += 2) {
+            int2 q = clamp(g + int2(i, j), int2(0), limit);
+            sum += abs(current.read(uint2(q)).r - other.sample(pixel_sampler, float2(q) + 0.5 + v).r);
+        }
+    return sum / 20;
+}
+
+/// The same right beside the pixel. A snowflake or a clear logo is lost in the
+/// wider mean, and moving it with its surroundings would leave a comb.
+static float close_mismatch(texture2d<float, access::sample> current, texture2d<float, access::sample> other, int2 g, float2 v) {
+    int2 limit = int2(current.get_width(), current.get_height()) - 1;
+    float worst = 0;
+    for (int j = -1; j <= 1; j += 2) {
+        float sum = 0;
+        for (int i = -1; i <= 1; i++) {
+            int2 q = clamp(g + int2(i, j), int2(0), limit);
+            sum += abs(current.read(uint2(q)).r - other.sample(pixel_sampler, float2(q) + 0.5 + v).r);
+        }
+        worst = max(worst, sum / 3);
+    }
+    return worst;
+}
+
+/// The estimator answers in steps of a few pixels for blocks of 16, which
+/// blurs what moves by anything else. This finds the rest, down to a quarter
+/// pixel, for blocks of 8.
+kernel void refine_vectors(texture2d<float, access::sample> current [[texture(0)]],
+                           texture2d<float, access::sample> other [[texture(1)]],
+                           texture2d<float, access::read> coarse [[texture(2)]],
+                           texture2d<float, access::write> fine [[texture(3)]],
+                           constant FollowParams &p [[buffer(0)]],
+                           uint2 g [[thread_position_in_grid]]) {
+    int2 limit = int2(current.get_width(), current.get_height()) - 1;
+    int2 origin = int2(g) * 8 + int2(-4, -2 + int(p.keep));
+    float own[48];
+    float2 place[48];
+    for (int i = 0; i < 48; i++) {
+        int2 q = clamp(origin + int2(i % 8, i / 8) * 2, int2(0, p.keep), limit);
+        own[i] = current.read(uint2(q)).r;
+        place[i] = float2(q) + 0.5;
+    }
+    auto error = [&](float2 v) {
+        float sum = 0;
+        for (int i = 0; i < 48; i++) sum += abs(own[i] - other.sample(pixel_sampler, place[i] + v).r);
+        return sum / 48;
+    };
+    float2 best = 0;
+    float least = error(0);
+    int2 block = int2(g / 2), last = int2(coarse.get_width(), coarse.get_height()) - 1;
+    for (int k = 0; k < 9 && least > 0.5 / 255; k++) {
+        float2 v = coarse.read(uint2(clamp(block + int2(k % 3, k / 3) - 1, int2(0), last))).rg;
+        float e = error(v) + 0.1 / 255;
+        if (e < least) { least = e; best = v; }
+    }
+    for (float step = 2; step >= 0.25 && least > 0.5 / 255; step *= 0.5) {
+        const float2 ways[8] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {-1, 1}, {1, -1}, {-1, -1}};
+        float2 centre = best;
+        for (int k = 0; k < 8; k++) {
+            float e = error(centre + ways[k] * step);
+            if (e < least) { least = e; best = centre + ways[k] * step; }
+        }
+    }
+    fine.write(float4(best, 0, 1), g);
+}
+
+/// Replaces the interpolated lines with what the pictures before and after
+/// show in that place, as far as a vector explains the lines around them.
+kernel void follow_motion(texture2d<float, access::sample> previous [[texture(0)]],
+                          texture2d<float, access::sample> current [[texture(1)]],
+                          texture2d<float, access::sample> next [[texture(2)]],
+                          texture2d<float, access::read> back [[texture(3)]],
+                          texture2d<float, access::read> ahead [[texture(4)]],
+                          texture2d<float, access::write> output [[texture(5)]],
+                          constant FollowParams &p [[buffer(0)]],
+                          uint2 g [[thread_position_in_grid]]) {
+    float plain = current.read(g).r;
+    if ((g.y & 1) == p.keep) {
+        output.write(float4(plain, 0, 0, 1), g);
+        return;
+    }
+    // The four nearest blocks may each know the way.
+    int2 block = int2(floor((float2(g) + 0.5) / 8 - 0.5)), last = int2(back.get_width(), back.get_height()) - 1;
+    float2 best[2];
+    float error[2];
+    for (int d = 0; d < 2; d++) {
+        best[d] = 0;
+        error[d] = d == 0 ? mismatch(current, previous, int2(g), 0) : mismatch(current, next, int2(g), 0);
+        for (int k = 0; k < 4 && error[d] > 1.0 / 255; k++) {
+            uint2 at = uint2(clamp(block + int2(k & 1, k >> 1), int2(0), last));
+            float2 v = d == 0 ? back.read(at).rg : ahead.read(at).rg;
+            float e = (d == 0 ? mismatch(current, previous, int2(g), v) : mismatch(current, next, int2(g), v)) + 0.3 / 255;
+            if (e < error[d]) {
+                error[d] = e;
+                best[d] = v;
+            }
+        }
+    }
+    error[0] = max(error[0], close_mismatch(current, previous, int2(g), best[0]));
+    error[1] = max(error[1], close_mismatch(current, next, int2(g), best[1]));
+    float a = moved(previous, float2(g) + 0.5 + best[0]), z = moved(next, float2(g) + 0.5 + best[1]);
+    // A vector of whole line pairs lands on lines the other field sent. In
+    // between there is only what was interpolated there.
+    float2 sent = abs(fract(float2(best[0].y, best[1].y) * 0.5) - 0.5) * 2;
+    float2 trust = 1 / (float2(error[0], error[1]) + 0.5 / 255);
+    trust *= trust * (0.15 + sent);
+    float found = dot(float2(a, z), trust) / (trust.x + trust.y);
+    float doubt = dot(float2(error[0], error[1]), trust) / (trust.x + trust.y) + abs(a - z) * 0.25;
+    float amount = (1 - smoothstep(p.good, p.bad, doubt)) * saturate(0.1 + 1.2 * max(sent.x, sent.y));
+    output.write(float4(saturate(mix(plain, found, amount)), 0, 0, 1), g);
+}
+
 // MARK: Presentation
 
 struct ColorParams {

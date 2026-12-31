@@ -27,6 +27,11 @@ final class Deinterlacer {
     private var previous: Input?
     private var current: Input?
     private(set) var cadence = CadenceDetector()
+    private var refiner: MotionRefiner?
+    private var failedRefiner: [Int]?
+    /// Also follow motion, for the detail plain interpolation cannot know.
+    var followsMotion = false
+    var isFollowing: Bool { refiner != nil }
 
     init?(gpu: GPU? = .shared) {
         guard let gpu, let analyze = gpu.computePipeline("analyze_fields"), let rebuild = gpu.computePipeline("deinterlace"),
@@ -41,6 +46,7 @@ final class Deinterlacer {
         previous = nil
         current = nil
         cadence.reset()
+        _ = refiner?.finish()
     }
 
     /// Takes the next decoded frame and returns the pictures that are now
@@ -60,14 +66,34 @@ final class Deinterlacer {
             current = next
         }
         guard let current else { return [] }
-        return rebuild(previous: previous ?? current, current: current, next: next)
+        return follow(rebuild(previous: previous ?? current, current: current, next: next))
     }
 
     /// Returns what is still waiting for a next frame.
     func finish() -> [VideoFrame] {
         defer { reset() }
         guard let current else { return [] }
-        return rebuild(previous: previous ?? current, current: current, next: current)
+        return follow(rebuild(previous: previous ?? current, current: current, next: current)) + (refiner?.finish() ?? [])
+    }
+
+    /// Only pictures made from one field each have lines to look for.
+    private func follow(_ pictures: [VideoFrame]) -> [VideoFrame] {
+        guard followsMotion, let first = pictures.first else {
+            let rest = refiner?.finish() ?? []
+            if !followsMotion { refiner = nil }
+            return rest + pictures
+        }
+        guard pictures.count == 2 else { return (refiner?.finish() ?? []) + pictures }
+        var out: [VideoFrame] = []
+        let size = [first.width, first.height]
+        if failedRefiner != size, refiner.map({ [$0.width, $0.height] }) != size {
+            out = refiner?.finish() ?? []
+            refiner = MotionRefiner(width: first.width, height: first.height, gpu: gpu)
+            failedRefiner = refiner == nil ? size : nil
+        }
+        guard let refiner else { return out + pictures }
+        let keep: UInt32 = first.isTopFieldFirst ? 0 : 1
+        return out + refiner.process(pictures[0], keep: keep) + refiner.process(pictures[1], keep: 1 - keep)
     }
 
     private func rebuild(previous: Input, current: Input, next: Input) -> [VideoFrame] {

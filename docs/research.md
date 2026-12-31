@@ -82,6 +82,30 @@ are frames of 60-field video shown woven. PSNR is luma against a
 The change: a frame without a cadence is interpolated unless ten clean frames
 prove it whole, and a difference below one 8-bit step counts as still.
 
+### Following motion
+
+Luma against the original, plain interpolation and then with motion followed.
+The last three are photographs moved by a known amount per field.
+
+| Clip | PSNR | SSIM |
+|---|---|---|
+| A | 42.90 -> 45.63 dB | .9860 -> .9920 |
+| B, outdoors in snow | 39.33 -> 40.67 dB | .9920 -> .9933 |
+| C | 40.78 -> 42.94 dB | .9915 -> .9938 |
+| 2.75 pixels sideways | 38.81 -> 47.11 dB | .9864 -> .9983 |
+| 1.25 lines up | 39.97 -> 40.66 dB | .9892 -> .9905 |
+| 1.5 sideways, 0.5 up | 40.79 -> 41.75 dB | .9908 -> .9925 |
+
+- `VTMotionEstimationSession` with blocks of 16 answers in steps of 2 to 4
+  pixels, which makes pans worse than plain interpolation. Blocks of 4 are
+  right to a quarter pixel but take 70 ms per frame at 1440x1080. Refining the
+  coarse answer in a shader is better than both.
+- 5.5 ms per picture at 1440x1080, of 16.7. With the noise filter beside it no
+  picture came late.
+- A vector must explain the lines right beside a pixel. With only the mean of
+  its surroundings, snowflakes and clear logos turn into dashes, which PSNR
+  does not show.
+
 ## Colour
 
 - macOS 27.3.1 draws `CGColorSpace.itur_709` with a gamma of 2.4. The space

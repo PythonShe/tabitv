@@ -133,6 +133,50 @@ private func bob(_ woven: [UInt8], keep: Int, width: Int, height: Int) -> [UInt8
         #expect(ours > 44 && ours > simple - 0.5)
     }
 
+    @Test func followingMotionLosesNoPictureAndBringsBackDetail() throws {
+        // A photograph's worth of fine detail that glides by an odd amount.
+        let width = 640, height = 480, count = 24
+        func scene(_ x: Double, _ y: Double) -> Double {
+            sin(x * 0.9 + y * 0.35) * 30 + sin(y * 1.1 - x * 0.2) * 25 + sin(x * 0.07) * cos(y * 0.05) * 40 + 120
+        }
+        var pictures = Data()
+        for k in 0 ..< count {
+            for y in 0 ..< height { for x in 0 ..< width { pictures.append(UInt8(scene(Double(x) + 2.75 * Double(k), Double(y)).rounded())) } }
+            pictures.append(Data(repeating: 128, count: width * height / 2))
+        }
+        let url = FileManager.default.temporaryDirectory.appending(path: "tabi-motion-\(UUID().uuidString)")
+        try pictures.write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let clip = try Clip(url, width: width, height: height)
+        var score: [Double] = []
+        for follows in [false, true] {
+            let deinterlacer = try #require(Deinterlacer())
+            deinterlacer.followsMotion = follows
+            var out: [VideoFrame] = []
+            for i in 0 ..< count / 2 { out += deinterlacer.process(clip.interlaced(i, pts: Double(i) * frameTime, duration: frameTime)) }
+            #expect(deinterlacer.isFollowing == follows)
+            out += deinterlacer.finish()
+            try #require(out.count == count)
+            #expect(out.indices.allSatisfy { abs(out[$0].pts - Double($0) * frameTime / 2) < 1e-6 })
+            score.append((6 ..< 20).map { psnr(luma(out[$0].pixelBuffer), clip.luma($0)) }.reduce(0, +) / 14)
+        }
+        print("motion: plain \(score[0]) dB, following \(score[1]) dB")
+        #expect(score[1] > score[0] + 3)
+    }
+
+    @Test func aBusyMacLeavesOutOneStepAfterTheOther() {
+        func levels(followsMotion: Bool) -> [Int] {
+            var load = LoadMeter(), seen = [0]
+            for _ in 0 ..< 1000 {
+                load.note(work: 0.03, media: 0.033, followsMotion: followsMotion && load.level < 2)
+                if load.level != seen.last { seen.append(load.level) }
+            }
+            return seen
+        }
+        #expect(levels(followsMotion: true) == [0, 1, 2, 3])
+        #expect(levels(followsMotion: false) == [0, 1, 3])
+    }
+
     @Test func stillPicturesKeepEveryLine() throws {
         let clip = try Clip(Fixtures.film24())
         let deinterlacer = try #require(Deinterlacer())
