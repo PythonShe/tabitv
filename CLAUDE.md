@@ -33,8 +33,9 @@ core. Public, Apache-2.0.
 - `apps/macos/install.sh`: signs with the Developer ID in the keychain and
   installs to `/Applications`. Other builds are signed ad hoc and have their
   own bundle id, `.dev`.
-- `apps/macos/release.sh`: makes the notarized zip and disk image of the
-  version in `project.yml`, arm64 only. Uploading them is a step of its own.
+- `apps/macos/release.sh`: makes the zip and disk image of the version in
+  `project.yml`, arm64 only, with the app notarized through the account in
+  Xcode. Uploading them is a step of its own.
 - `tabiprobe <seconds>` reads the address from stdin, never from an argument.
 - `TABITV_DATA=<folder>` lets the app run on other data.
 
