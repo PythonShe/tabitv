@@ -10,8 +10,7 @@
 A native IPTV player for the Mac. Few features, strong core.
 
 [Download](https://github.com/PythonShe/tabitv/releases/latest) |
-[Design](docs/design.md) |
-[Plan](docs/plan.md)
+[Report a problem](https://github.com/PythonShe/tabitv/issues)
 
 <img src="assets/screenshot-guide.png" alt="The guide of tabitv: channels side by side, time running down, a red line at now and the picture in the corner" width="800">
 
@@ -28,8 +27,8 @@ A native IPTV player for the Mac. Few features, strong core.
 - **Movies and series**: pick up where you stopped; the next episode follows.
 - **Player**: fast channel changes, picture in picture, audio and subtitle
   tracks, media keys, and everything from the keyboard.
-- **Picture**: deinterlacing that follows motion, noise reduction and super
-  resolution behind one switch, and smooth motion behind another.
+- **Picture**: one switch for a cleaner, sharper picture, another for smoother
+  motion in film and drama.
 - **Japanese television**: ARIB captions, dual mono sound, broadcast marks,
   search by reading, and a guide day that starts at 04:00.
 - **Languages**: English, Japanese and Simplified Chinese.
@@ -57,30 +56,22 @@ notarized. Later versions install from within the app.
 | Cmd-F | search |
 | Cmd-1, Cmd-2, Cmd-3 | watch, guide, library |
 
-## Build
+## Feedback
 
-Needs the newest Xcode, and `xcodegen` and `cmake` from Homebrew.
-
-```sh
-scripts/build-vendor.sh     # FFmpeg and libaribcaption, once
-apps/macos/build.sh         # the app
-apps/macos/test.sh          # its tests
-swift test --package-path Packages/TabiCore
-```
-
-[CLAUDE.md](CLAUDE.md) has the layout of the repository and its rules.
+Found a bug or miss something? [Open an issue](https://github.com/PythonShe/tabitv/issues).
+Leave out playlist addresses and logins: they give access to your account.
+Pull requests are not accepted.
 
 ## Third-party code
 
 | | License |
 |---|---|
-| [FFmpeg](https://ffmpeg.org) 9.1 | LGPL 2.1 or later, built without GPL parts as a library of its own |
+| [FFmpeg](https://ffmpeg.org) 9.1 | LGPL 2.1 or later |
 | [libaribcaption](https://github.com/xqq/libaribcaption) 1.1.2 | MIT |
 | [GRDB.swift](https://github.com/groue/GRDB.swift) 7.12.1 | MIT |
 | [Sparkle](https://sparkle-project.org) 2.11.2 | MIT |
 
-`scripts/build-vendor.sh` downloads the exact sources and has every build
-option. The license texts are in the app and in
+The license texts are in the app and in
 [Licenses](apps/macos/Tabitv/Resources/Licenses).
 
 ## License

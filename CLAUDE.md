@@ -1,7 +1,8 @@
 # tabitv
 
 Native IPTV player for macOS, with mobile to follow. Few features, strong
-core. Public, Apache-2.0.
+core. Public, Apache-2.0. Issues are welcome, pull requests are not accepted.
+The README is for users: nothing about building or `docs/`.
 
 ## Stack
 
@@ -25,6 +26,8 @@ core. Public, Apache-2.0.
   before anything builds.
 
 ## Commands
+
+Needs `xcodegen` and `cmake` from Homebrew.
 
 - `swift test --package-path Packages/TabiCore`
 - `apps/macos/build.sh [Release]`
