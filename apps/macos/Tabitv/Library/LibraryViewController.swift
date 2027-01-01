@@ -113,6 +113,9 @@ final class LibraryViewController: NSViewController, NSCollectionViewDataSource,
         }
     }
 
+    /// Something else was chosen; a refresh leaves the shelves where they are.
+    private var startsAtTop = false
+
     private func reload() {
         load?.cancel()
         load = Task {
@@ -133,6 +136,7 @@ final class LibraryViewController: NSViewController, NSCollectionViewDataSource,
             category.selectItem(at: chosen.flatMap { categories.firstIndex(of: $0) }.map { $0 + 2 } ?? 0)
             category.isEnabled = !categories.isEmpty
             collection.reloadData()
+            if startsAtTop { startsAtTop = false; collection.scroll(.zero) }
             let isEmpty = kind == .movies ? movies.isEmpty : series.isEmpty
             empty.stringValue = kind == .movies ? String(localized: "No Movies") : String(localized: "No Series")
             empty.isHidden = !isEmpty || !unfinished.isEmpty || detail != nil
@@ -151,6 +155,7 @@ final class LibraryViewController: NSViewController, NSCollectionViewDataSource,
     @objc private func kindChanged() {
         kind = Kind(rawValue: kindControl.selectedSegment) ?? .movies
         chosen = nil
+        startsAtTop = true
         (movies, series) = ([], [])
         collection.reloadData()
         reload()
@@ -158,6 +163,7 @@ final class LibraryViewController: NSViewController, NSCollectionViewDataSource,
 
     @objc private func categoryChanged() {
         chosen = category.indexOfSelectedItem < 2 ? nil : category.titleOfSelectedItem
+        startsAtTop = true
         reload()
     }
 
@@ -394,10 +400,29 @@ final class SeriesViewController: NSViewController, NSTableViewDataSource, NSTab
             spinner.stopAnimation(nil)
             empty.stringValue = problem ?? String(localized: "No Episodes")
             retry.isHidden = problem == nil || !episodes.isEmpty
+            let isFirst = rows.isEmpty, chosen = selectedEpisode?.id
             rows = Dictionary(grouping: episodes, by: \.season).sorted { $0.key < $1.key }.flatMap { [Row.season($0.key)] + $0.value.map(Row.episode) }
             empty.isHidden = !rows.isEmpty
             table.reloadData()
+            // Progress is saved while an episode plays, and that comes here too.
+            if isFirst { goToNext() } else if let index = rows.firstIndex(where: { if case .episode(let e) = $0 { e.id == chosen } else { false } }) { table.selectRowIndexes([index], byExtendingSelection: false) }
         }
+    }
+
+    private var selectedEpisode: Episode? { if rows.indices.contains(table.selectedRow), case .episode(let e) = rows[table.selectedRow] { e } else { nil } }
+
+    /// The episode to go on with: the last one begun, or the one after the
+    /// last one watched.
+    private func goToNext() {
+        func episode(_ row: Int) -> Episode? { if case .episode(let e) = rows[row] { e } else { nil } }
+        let all = rows.indices.filter { episode($0) != nil }
+        let last = all.lastIndex { episode($0).map { $0.resume > 0 || $0.isWatched } == true }
+        guard let index = last.map({ episode(all[$0])!.resume > 0 ? $0 : min($0 + 1, all.count - 1) }) ?? all.indices.first else { return }
+        let row = all[index]
+        table.selectRowIndexes([row], byExtendingSelection: false)
+        table.layoutSubtreeIfNeeded()
+        // With the row above it, which may be the name of the season.
+        if !table.visibleRect.contains(table.rect(ofRow: row)) { table.scroll(CGPoint(x: 0, y: table.rect(ofRow: row - 1).minY)) }
     }
 
     @objc private func tryAgain() {
@@ -414,7 +439,7 @@ final class SeriesViewController: NSViewController, NSTableViewDataSource, NSTab
     }
 
     override func keyDown(with event: NSEvent) {
-        if [36, 76].contains(event.keyCode), rows.indices.contains(table.selectedRow), case .episode(let episode) = rows[table.selectedRow] { session.play(episode, of: series) } else { super.keyDown(with: event) }
+        if [36, 76].contains(event.keyCode), let episode = selectedEpisode { session.play(episode, of: series) } else { super.keyDown(with: event) }
     }
 
     func numberOfRows(in _: NSTableView) -> Int { rows.count }
