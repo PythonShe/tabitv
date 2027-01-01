@@ -9,7 +9,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private let stage: StageViewController
     private let sidebarItem: NSSplitViewItem
     private let search = NSSearchField()
-    private let groupButton = NSButton()
+    private let groupButton = NSButton(), searchButton = NSButton()
     private let refreshSpinner = NSProgressIndicator()
     private let dayButton = NSPopUpButton()
     private var places: NSToolbarItemGroup?
@@ -105,8 +105,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             }
         case .channels:
             groupButton.title = session.selectionName
+            groupButton.toolTip = session.selectionName
             groupButton.setAccessibilityValue(session.selectionName)
-        case .activity: session.activity.isEmpty ? refreshSpinner.stopAnimation(nil) : refreshSpinner.startAnimation(nil)
+        case .activity: showActivity()
         case .aspect: updateImmersive()
         case .sources: updatePlaces()
         default: break
@@ -282,6 +283,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     @objc func pickGroup(_: Any?) {
         if popover?.isShown == true { return popover!.close() }
+        // The results are not of any group.
+        if isSearching { endSearch() }
         if sidebarItem.isCollapsed { sidebarItem.isCollapsed = false; window?.layoutIfNeeded() }
         let picker = GroupPicker(session: session), next = NSPopover()
         next.behavior = .transient
@@ -293,12 +296,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     // MARK: Search
 
-    /// The group and the search field stand over the list they act on.
+    /// The group stands over its list. A search goes through all of them, so
+    /// its field takes the same row instead of one more.
     private func addSidebarHeader() {
         groupButton.title = session.selectionName
+        groupButton.toolTip = session.selectionName
         groupButton.bezelStyle = .push
         groupButton.controlSize = .large
-        groupButton.image = NSImage(systemSymbolName: "chevron.up.chevron.down", accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 10, weight: .semibold))
+        groupButton.image = Self.arrows
         groupButton.imagePosition = .imageTrailing
         groupButton.imageHugsTitle = false
         groupButton.alignment = .left
@@ -307,6 +312,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         groupButton.action = #selector(pickGroup(_:))
         groupButton.setAccessibilityLabel(String(localized: "Group"))
         groupButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        searchButton.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: String(localized: "Search"))
+        searchButton.imagePosition = .imageOnly
+        searchButton.bezelStyle = .push
+        searchButton.borderShape = .circle
+        searchButton.controlSize = .large
+        searchButton.toolTip = String(localized: "Search")
+        searchButton.target = self
+        searchButton.action = #selector(find(_:))
+        search.isHidden = true
         search.placeholderString = String(localized: "Search")
         search.delegate = self
         search.controlSize = .large
@@ -318,26 +332,57 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         refreshSpinner.controlSize = .small
         refreshSpinner.isDisplayedWhenStopped = false
         let bar = NSView()
-        for view in [groupButton, search, refreshSpinner] as [NSView] { view.translatesAutoresizingMaskIntoConstraints = false; bar.addSubview(view) }
+        for view in [groupButton, searchButton, search, refreshSpinner] as [NSView] { view.translatesAutoresizingMaskIntoConstraints = false }
+        for view in [groupButton, searchButton, search] as [NSView] { bar.addSubview(view) }
+        groupButton.addSubview(refreshSpinner)
         NSLayoutConstraint.activate([
-            groupButton.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 10), groupButton.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -10),
-            groupButton.topAnchor.constraint(equalTo: bar.topAnchor, constant: 4),
-            search.leadingAnchor.constraint(equalTo: groupButton.leadingAnchor), search.trailingAnchor.constraint(equalTo: groupButton.trailingAnchor),
-            search.topAnchor.constraint(equalTo: groupButton.bottomAnchor, constant: 8), search.bottomAnchor.constraint(equalTo: bar.bottomAnchor, constant: -8),
-            refreshSpinner.trailingAnchor.constraint(equalTo: groupButton.trailingAnchor, constant: -30), refreshSpinner.centerYAnchor.constraint(equalTo: groupButton.centerYAnchor),
+            groupButton.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 10), groupButton.trailingAnchor.constraint(equalTo: searchButton.leadingAnchor, constant: -8),
+            groupButton.topAnchor.constraint(equalTo: bar.topAnchor, constant: 4), groupButton.bottomAnchor.constraint(equalTo: bar.bottomAnchor, constant: -8),
+            searchButton.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -10), searchButton.centerYAnchor.constraint(equalTo: groupButton.centerYAnchor),
+            searchButton.heightAnchor.constraint(equalTo: groupButton.heightAnchor), searchButton.widthAnchor.constraint(equalTo: searchButton.heightAnchor),
+            search.leadingAnchor.constraint(equalTo: groupButton.leadingAnchor), search.trailingAnchor.constraint(equalTo: searchButton.trailingAnchor),
+            search.centerYAnchor.constraint(equalTo: groupButton.centerYAnchor),
+            refreshSpinner.centerXAnchor.constraint(equalTo: groupButton.trailingAnchor, constant: -19), refreshSpinner.centerYAnchor.constraint(equalTo: groupButton.centerYAnchor),
         ])
         let accessory = NSSplitViewItemAccessoryViewController()
         accessory.view = bar
         sidebarItem.addTopAlignedAccessoryViewController(accessory)
     }
 
-    @objc private func searchChanged() { list.search(search.stringValue) }
+    private static let arrows = NSImage(systemSymbolName: "chevron.up.chevron.down", accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 10, weight: .semibold)) ?? NSImage()
+    private static let noArrows = NSImage(size: arrows.size, flipped: false) { _ in true }
+
+    /// The spinner stands where the arrows were, so it never covers the name.
+    private func showActivity() {
+        groupButton.image = session.activity.isEmpty ? Self.arrows : Self.noArrows
+        if session.activity.isEmpty { refreshSpinner.stopAnimation(nil) } else { refreshSpinner.startAnimation(nil) }
+    }
+
+    private(set) var isSearching = false {
+        didSet {
+            search.isHidden = !isSearching
+            groupButton.isHidden = isSearching
+            searchButton.isHidden = isSearching
+        }
+    }
+
+    @objc private func searchChanged() {
+        list.search(search.stringValue)
+        // The cancel button leaves the search, with the focus or without it.
+        // Deleting the text does not: somebody is about to type again.
+        if search.currentEditor() == nil { leaveEmptySearch() } else if search.stringValue.isEmpty, NSApp.currentEvent?.type == .leftMouseUp { endSearch() }
+    }
+
     func controlTextDidChange(_: Notification) { list.search(search.stringValue) }
+    func controlTextDidEndEditing(_: Notification) { leaveEmptySearch() }
+
+    private func leaveEmptySearch() { if search.stringValue.isEmpty { isSearching = false } }
 
     private func endSearch() {
         search.stringValue = ""
         list.search("")
         window?.makeFirstResponder(list.keyView)
+        isSearching = false
     }
 
     func control(_: NSControl, textView _: NSTextView, doCommandBy selector: Selector) -> Bool {
@@ -377,19 +422,21 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     private func escape() {
         if stage.video.cancelNumber() { return }
+        if isSearching, window?.firstResponder === list.keyView { return endSearch() }
         if session.place != .watch { return session.show(.watch) }
         if isFullScreen { window?.toggleFullScreen(nil) }
     }
 
     // MARK: Actions
 
-    @objc func togglePlay(_: Any?) { session.togglePause() }
-    @objc func skipBack(_: Any?) { session.skip(-10) }
-    @objc func skipForward(_: Any?) { session.skip(10) }
-    @objc func goLive(_: Any?) { session.goLive() }
-    @objc func toggleMute(_: Any?) { session.toggleMute() }
-    @objc func volumeUp(_: Any?) { session.setVolume(min(1, session.player.volume + 0.0625)) }
-    @objc func volumeDown(_: Any?) { session.setVolume(max(0, session.player.volume - 0.0625)) }
+    // What these did shows in the controls.
+    @objc func togglePlay(_: Any?) { session.togglePause(); stage.video.pointerMoved() }
+    @objc func skipBack(_: Any?) { session.skip(-10); stage.video.pointerMoved() }
+    @objc func skipForward(_: Any?) { session.skip(10); stage.video.pointerMoved() }
+    @objc func goLive(_: Any?) { session.goLive(); stage.video.pointerMoved() }
+    @objc func toggleMute(_: Any?) { session.toggleMute(); stage.video.pointerMoved() }
+    @objc func volumeUp(_: Any?) { session.setVolume(min(1, session.player.volume + 0.0625)); stage.video.pointerMoved() }
+    @objc func volumeDown(_: Any?) { session.setVolume(max(0, session.player.volume - 0.0625)); stage.video.pointerMoved() }
     @objc func toggleEnhance(_: Any?) { session.toggleEnhance() }
     @objc func toggleSmoothMotion(_: Any?) { session.toggleSmoothMotion() }
     @objc func togglePictureInPicture(_: Any?) { pip.toggle() }
@@ -411,7 +458,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     @objc func zoomOutGuide(_: Any?) { stage.guide.zoom(-1) }
 
     @objc func find(_: Any?) {
+        popover?.close()
         if sidebarItem.isCollapsed { sidebarItem.animator().isCollapsed = false }
+        // Taking the focus again would end the editing, and an empty search
+        // with it.
+        if isSearching, let editor = search.currentEditor() { return editor.selectAll(nil) }
+        isSearching = true
         window?.makeFirstResponder(search)
     }
 
@@ -462,7 +514,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             return isOn
         case #selector(skipBack(_:)), #selector(skipForward(_:)): return session.canSeek
         case #selector(goLive(_:)): return session.now?.channel != nil && !session.isAtLiveEdge
-        case #selector(toggleMute(_:)): item.state = player.isMuted ? .on : .off
+        case #selector(toggleMute(_:)): item.state = session.isSilent ? .on : .off
         case #selector(toggleEnhance(_:)): item.state = player.enhances ? .on : .off
         case #selector(toggleSmoothMotion(_:)): item.state = player.smoothsMotion ? .on : .off
         case #selector(togglePictureInPicture(_:)):

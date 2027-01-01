@@ -27,7 +27,11 @@ One window, one video view that lives as long as the window.
 - One control bar over the picture, at most 720 pt wide. Slots never move: a
   button that makes no sense now is disabled, not hidden.
 - Controls appear with the pointer, leave after 2.5 s, and stay while paused,
-  hovered, in a menu or with VoiceOver.
+  or over, hovered, in a menu or with VoiceOver. A menu command that changes
+  the sound or the position shows them too.
+- Dragging the picture moves the window, a right click has the menu of what is
+  on.
+- Unmuting at volume zero goes back to the last volume that could be heard.
 - The scrubber spans the programme when there is a guide, otherwise the
   buffered or recorded length.
 - Changing channel shows a banner at once and tunes 200 ms after the last
@@ -50,11 +54,15 @@ Letters go by key code, so a Japanese input method does not swallow them.
 
 ## Channel list
 
-- The group button and the search field stand on top of the list, not in the
-  toolbar, and leave with it.
+- The group button and a magnifier stand in one row on top of the list, not in
+  the toolbar, and leave with it. A search goes through every group, so its
+  field takes the whole row until Esc or until it is left empty. The list then
+  stands where it stood before, unless something else was chosen.
 - Rows of 52 pt: logo, name, current programme, progress, number. Text starts
   at the same x with or without a logo, and the number has its own column.
 - A click or an arrow key tunes. Favorite is Cmd-D or the context menu.
+- A programme that a search finds before its time shows its details, because
+  its channel shows something else until then.
 - One timer a minute refreshes the rows on screen, nothing else.
 
 ## Guide
@@ -62,12 +70,22 @@ Letters go by key code, so a Japanese input method does not swallow them.
 Time runs down and channels are columns, as in Japanese newspapers and
 recorders. The broadcast day starts at 04:00 Tokyo time.
 
+- It opens on now and on the channel that is on, and comes back to them later
+  unless somebody had scrolled to another time. Another group starts at its
+  first channel, or at the one that is on when that would be out of sight.
 - Column 160 pt, hour 180 pt (120 and 240 by zoom), axis 48 pt.
 - The genre is a 3 pt strip and a pale fill. News, information and unknown
   stay neutral.
 - A red line marks now. Past programmes are dimmed unless the provider keeps
   them.
 - Cells are recycled layers. Text is drawn off the main thread.
+
+## Schedule and library
+
+- A click in the schedule plays what the provider keeps and shows the details
+  of everything else. What is on moves to the top when the programme before
+  stood there.
+- A series opens at the episode to go on with.
 
 ## Adding a source
 
