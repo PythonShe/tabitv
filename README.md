@@ -81,3 +81,7 @@ swift test --package-path Packages/TabiCore
 `scripts/build-vendor.sh` downloads the exact sources and has every build
 option. The license texts are in the app and in
 [Licenses](apps/macos/Tabitv/Resources/Licenses).
+
+## License
+
+[Apache 2.0](LICENSE). The libraries above keep their own.
