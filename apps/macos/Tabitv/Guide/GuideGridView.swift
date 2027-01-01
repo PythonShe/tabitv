@@ -164,7 +164,9 @@ final class GuideGridView: NSView {
     /// scroll step, so it touches only what changed.
     func update() {
         let visible = visibleRect
-        guard !channels.isEmpty, visible.height > 0 else { return }
+        // Without a window everything counts as visible, without an end. A load
+        // can come back after the window has gone.
+        guard window != nil, !channels.isEmpty, visible.height > 0 else { return }
         let area = visible.insetBy(dx: -GuideStyle.columnWidth, dy: -visible.height * 0.5)
         let columns = max(0, Int(area.minX / GuideStyle.columnWidth)) ..< min(channels.count, Int(area.maxX / GuideStyle.columnWidth) + 1)
         let from = date(max(0, area.minY)), to = date(min(bounds.height, area.maxY))
