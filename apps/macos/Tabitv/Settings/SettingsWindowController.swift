@@ -33,6 +33,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private static let lastPane = "settingsPane"
 }
 
+private final class SourceCell: NSTableCellView {
+    override var imageView: NSImageView? { didSet { tint() } }
+    override var backgroundStyle: NSView.BackgroundStyle { didSet { tint() } }
+    /// Red is hard to see on the colour of a selection.
+    private func tint() { imageView?.contentTintColor = backgroundStyle == .emphasized ? .white : .systemRed }
+}
+
 /// The sources with add, remove and refresh, and the details of one.
 final class SourcesPane: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate {
     private let session: Session
@@ -143,16 +150,27 @@ final class SourcesPane: NSViewController, NSTableViewDataSource, NSTableViewDel
     func tableView(_ tableView: NSTableView, viewFor _: NSTableColumn?, row: Int) -> NSView? {
         let id = NSUserInterfaceItemIdentifier("source")
         let cell = tableView.makeView(withIdentifier: id, owner: nil) as? NSTableCellView ?? {
-            let cell = NSTableCellView(), label = NSTextField(labelWithString: "")
+            let cell = SourceCell(), label = NSTextField(labelWithString: ""), warning = NSImageView()
             cell.identifier = id
             label.lineBreakMode = .byTruncatingTail
             label.translatesAutoresizingMaskIntoConstraints = false
+            warning.image = NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: nil)
+            warning.translatesAutoresizingMaskIntoConstraints = false
             cell.addSubview(label)
+            cell.addSubview(warning)
             cell.textField = label
-            NSLayoutConstraint.activate([label.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 2), label.trailingAnchor.constraint(equalTo: cell.trailingAnchor), label.centerYAnchor.constraint(equalTo: cell.centerYAnchor)])
+            cell.imageView = warning
+            NSLayoutConstraint.activate([
+                label.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 2), label.trailingAnchor.constraint(equalTo: warning.leadingAnchor, constant: -4), label.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+                warning.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -2), warning.widthAnchor.constraint(equalToConstant: 16), warning.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+            ])
             return cell
         }()
-        cell.textField?.stringValue = sources[row].name
+        let source = sources[row], problem = session.activity.contains(source.id) ? nil : source.problem.map { SourceText.problem($0) }
+        cell.textField?.stringValue = source.name
+        cell.imageView?.isHidden = problem == nil
+        cell.imageView?.toolTip = problem
+        cell.imageView?.setAccessibilityLabel(problem)
         return cell
     }
 
