@@ -21,6 +21,11 @@ targets:
     platform: macOS
     sources:
       - path: Tabitv
+        excludes: [Resources/Licenses]
+      # As a folder, so that the texts keep a place of their own in the app.
+      - path: Tabitv/Resources/Licenses
+        type: folder
+        buildPhase: resources
       - path: ../../assets/AppIcon.icon
     dependencies:
       - package: TabiCore
@@ -84,6 +89,8 @@ targets:
           - App/main.swift
           - Resources/Info.plist
           - Resources/Tabitv.entitlements
+          - Resources/Licenses
+          - Resources/Credits.html
       - path: ../../Packages/TabiCore/Tests/TabiCatalogTests/Support/Server.swift
       - path: ../../Packages/TabiCore/Tests/TabiPlaybackTests/Support/Fixtures.swift
     dependencies:
