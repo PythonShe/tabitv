@@ -21,13 +21,13 @@ built=$(./signed.sh "$work/tabitv.xcarchive")
 version=$(plutil -extract CFBundleShortVersionString raw "$built/Contents/Info.plist")
 [[ "$(lipo -archs "$built/Contents/MacOS/tabitv")" == arm64 ]] || { echo "not arm64 only" >&2; exit 1; }
 
-options=$work/options.plist
-plutil -create xml1 "$options"
+plist=$work/options.plist
+plutil -create xml1 "$plist"
 for pair in method=developer-id destination=upload signingStyle=manual "signingCertificate=Developer ID Application" \
     "teamID=$(codesign -dv "$built" 2>&1 | sed -n 's/^TeamIdentifier=//p')"; do
-    plutil -insert "${pair%%=*}" -string "${pair#*=}" "$options"
+    plutil -insert "${pair%%=*}" -string "${pair#*=}" "$plist"
 done
-xcodebuild -exportArchive -archivePath "$work/tabitv.xcarchive" -exportOptionsPlist "$options" -exportPath "$work/upload" >"$work/upload.log" 2>&1 ||
+xcodebuild -exportArchive -archivePath "$work/tabitv.xcarchive" -exportOptionsPlist "$plist" -exportPath "$work/upload" >"$work/upload.log" 2>&1 ||
     { grep "error:" "$work/upload.log" >&2; exit 1; }
 # Apple mostly answers within a minute; it fails until then.
 for try in {1..60}; do
