@@ -33,9 +33,11 @@ core. Public, Apache-2.0.
 - `apps/macos/install.sh`: signs with the Developer ID in the keychain and
   installs to `/Applications`. Other builds are signed ad hoc and have their
   own bundle id, `.dev`.
-- `apps/macos/release.sh`: makes the zip and disk image of the version in
-  `project.yml`, arm64 only, with the app notarized through the account in
-  Xcode. Uploading them is a step of its own.
+- `apps/macos/release.sh <notes.md>`: makes the zip, disk image and update feed
+  of the version in `project.yml`, arm64 only, with the app notarized through
+  the account in Xcode. Raise `CURRENT_PROJECT_VERSION` too: Sparkle compares
+  that one. Uploading is a step of its own; every release needs its
+  `appcast.xml`, because installed copies read it from the latest one.
 - `tabiprobe <seconds>` reads the address from stdin, never from an argument.
 - `TABITV_DATA=<folder>` lets the app run on other data.
 
