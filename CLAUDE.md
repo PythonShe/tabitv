@@ -1,7 +1,7 @@
 # tabitv
 
 Native IPTV player for macOS, with mobile to follow. Few features, strong
-core. For a closed group, not published.
+core. Public, Apache-2.0.
 
 ## Stack
 
