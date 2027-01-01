@@ -8,6 +8,9 @@ final class ScheduleViewController: NSViewController, NSTableViewDataSource, NST
     private var programmes: [Programme] = []
     private var channel: Channel?
     private var load: Task<Void, Never>?
+    private var details: NSPopover?
+    /// The start of what was on when the rows were last drawn.
+    private var lastOn: Date?
     /// True while loading, so that the picture settles only once.
     private(set) var hasContent = false { didSet { if hasContent != oldValue { onChange?() } } }
     var onChange: (() -> Void)?
@@ -54,7 +57,7 @@ final class ScheduleViewController: NSViewController, NSTableViewDataSource, NST
         guard isViewLoaded else { return }
         let next = session.now?.channel
         if next?.id != channel?.id || next?.hasGuide != true { hasContent = next?.hasGuide == true }
-        if next?.id != channel?.id { programmes = []; table.reloadData() }
+        if next?.id != channel?.id { programmes = []; lastOn = nil; details?.close(); table.reloadData() }
         channel = next
         load?.cancel()
         guard let next, next.hasGuide else { return }
@@ -68,18 +71,29 @@ final class ScheduleViewController: NSViewController, NSTableViewDataSource, NST
             hasContent = !list.isEmpty
             table.reloadData()
             // Otherwise somebody may be reading elsewhere.
-            if isFirst { scrollToNow() }
+            if isFirst { scrollToNow() } else { follow() }
         }
     }
 
     private func scrollToNow() {
         guard let index = programmes.firstIndex(where: { $0.stop > .now }) else { return }
+        lastOn = programmes[index].start
         table.layoutSubtreeIfNeeded()
         table.scroll(CGPoint(x: 0, y: table.rect(ofRow: index).minY))
     }
 
+    /// The next programme moves up when the one before stood on top. The list
+    /// may be hidden, so this goes by where it is scrolled.
+    private func follow() {
+        guard let on = programmes.first(where: { $0.stop > .now })?.start, on != lastOn else { return }
+        let top = table.row(at: CGPoint(x: table.bounds.midX, y: (table.enclosingScrollView?.contentView.bounds.minY ?? 0) + 12))
+        if programmes.indices.contains(top), programmes[top].start == lastOn { scrollToNow() }
+        lastOn = on
+    }
+
     private func updateNow() {
         guard isViewLoaded else { return }
+        follow()
         let visible = table.rows(in: table.visibleRect)
         table.reloadData(forRowIndexes: IndexSet(integersIn: visible.lowerBound ..< min(visible.upperBound, programmes.count)), columnIndexes: [0])
     }
@@ -87,7 +101,10 @@ final class ScheduleViewController: NSViewController, NSTableViewDataSource, NST
     @objc private func open() {
         guard let channel, programmes.indices.contains(table.clickedRow) else { return }
         let programme = programmes[table.clickedRow]
-        if programme.stop <= .now, channel.keeps(programme) { session.play(programme, on: channel) } else if programme.start <= .now, !(session.now?.isLive ?? true) { session.goLive() }
+        if programme.stop <= .now, channel.keeps(programme) { return session.play(programme, on: channel) }
+        if programme.start <= .now, programme.stop > .now, session.now?.isLive == false { return session.goLive() }
+        details?.close()
+        details = ProgrammeDetailViewController.show(programme, channel, beside: table.rect(ofRow: table.clickedRow), of: table)
     }
 
     func numberOfRows(in _: NSTableView) -> Int { programmes.count }

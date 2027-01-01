@@ -47,6 +47,9 @@ final class ChannelListViewController: NSViewController, NSTableViewDataSource, 
     private var shownQuery = ""
     private var shownSelection: Catalog.Selection?
     private var opensFirstResult = false
+    /// Where the list stood when a search took its place.
+    private var place: (selection: Catalog.Selection?, origin: CGPoint)?
+    private var details: NSPopover?
     private var isSelectingInCode = false
     var onOpenSeries: ((Series) -> Void)?
     /// Something was chosen from the results with Return or a click.
@@ -114,7 +117,10 @@ final class ChannelListViewController: NSViewController, NSTableViewDataSource, 
         guard isViewLoaded else { return }
         switch event {
         case .channels: if query.isEmpty { showChannels() }
-        case .now: selectCurrent(scroll: true)
+        case .now:
+            // What was just chosen matters more than where the list stood.
+            place = nil
+            selectCurrent(scroll: true)
         case .favorites: refreshFavorites()
         case .guide, .minute: fetchProgrammes(all: true)
         case .sources, .activity: updateEmpty()
@@ -126,7 +132,8 @@ final class ChannelListViewController: NSViewController, NSTableViewDataSource, 
         // A refresh leaves the list where it is; another group starts at
         // its top.
         let isSame = shownQuery.isEmpty && shownSelection == session.selection
-        let origin = scroll.contentView.bounds.origin
+        let kept = isSame ? scroll.contentView.bounds.origin : place?.selection == session.selection ? place?.origin : nil
+        place = nil
         shownQuery = ""
         shownSelection = session.selection
         if isSame, rows.isSame(as: session.channels) {
@@ -135,9 +142,9 @@ final class ChannelListViewController: NSViewController, NSTableViewDataSource, 
         }
         rows = .channels(session.channels)
         table.reloadData()
-        if isSame { table.scroll(origin) } else { scrollToTop() }
+        if let kept { table.scroll(kept) } else { scrollToTop() }
         updateEmpty()
-        selectCurrent(scroll: !isSame)
+        selectCurrent(scroll: kept == nil)
         fetchProgrammes(all: true)
     }
 
@@ -225,6 +232,7 @@ final class ChannelListViewController: NSViewController, NSTableViewDataSource, 
         query = next
         opensFirstResult = false
         search?.cancel()
+        details?.close()
         guard !query.isEmpty else { return showChannels() }
         search = Task {
             try? await Task.sleep(for: .milliseconds(80))
@@ -235,6 +243,7 @@ final class ChannelListViewController: NSViewController, NSTableViewDataSource, 
             add(String(localized: "Programs"), results.broadcasts.map(Row.broadcast))
             add(String(localized: "Movies"), results.movies.map(Row.movie))
             add(String(localized: "Series"), results.series.map(Row.series))
+            if shownQuery.isEmpty { place = (shownSelection, scroll.contentView.bounds.origin) }
             self.rows = .results(rows)
             shownQuery = query
             isSelectingInCode = true
@@ -255,11 +264,13 @@ final class ChannelListViewController: NSViewController, NSTableViewDataSource, 
         guard shownQuery == query else { return opensFirstResult = true }
         opensFirstResult = false
         guard let index = rows.firstIndex(where: { !$0.isHeader }) else { return }
-        choose(rows[index])
+        choose(index)
     }
 
     /// Ends the search first: opening a series moves the focus there.
-    private func choose(_ row: Row) {
+    private func choose(_ index: Int) {
+        if showUpcoming(index) { return }
+        let row = rows[index]
         onSearchDone?()
         open(row, at: .now)
     }
@@ -268,7 +279,7 @@ final class ChannelListViewController: NSViewController, NSTableViewDataSource, 
 
     private func openSelectedResult() -> Bool {
         guard !shownQuery.isEmpty, rows.indices.contains(table.selectedRow) else { return false }
-        choose(rows[table.selectedRow])
+        choose(table.selectedRow)
         return true
     }
 
@@ -278,6 +289,16 @@ final class ChannelListViewController: NSViewController, NSTableViewDataSource, 
     }
 
     // MARK: Choosing
+
+    /// The channel shows something else until then, so there is only something
+    /// to read.
+    private func showUpcoming(_ index: Int) -> Bool {
+        guard rows.indices.contains(index), case .broadcast(let hit) = rows[index], hit.programme.start > .now else { return false }
+        details?.close()
+        table.scrollRowToVisible(index)
+        details = ProgrammeDetailViewController.show(hit.programme, hit.channel, beside: table.rect(ofRow: index), of: table)
+        return true
+    }
 
     private func open(_ row: Row, at delay: Session.TuneDelay) {
         switch row {
@@ -292,6 +313,7 @@ final class ChannelListViewController: NSViewController, NSTableViewDataSource, 
     @objc private func clicked() {
         guard rows.indices.contains(table.clickedRow) else { return }
         let row = rows[table.clickedRow]
+        if showUpcoming(table.clickedRow) { return }
         // Choosing the channel that is on again goes back to its picture.
         if case .channel(let channel) = row, case .channel(let current) = session.now, current.id == channel.id {
             if case .failed = session.state { session.retry() }
@@ -317,7 +339,10 @@ final class ChannelListViewController: NSViewController, NSTableViewDataSource, 
             let view = reuse(ResultRowView.identifier) { ResultRowView() }
             view.show(title: title, detail: detail, artwork: artwork, name: name)
             let item = rows[row]
-            view.onPress = { [weak self] in self?.open(item, at: .now) }
+            view.onPress = { [weak self, weak view] in
+                guard let self, let view, !showUpcoming(table.row(for: view)) else { return }
+                open(item, at: .now)
+            }
             return view
         }
         switch rows[row] {

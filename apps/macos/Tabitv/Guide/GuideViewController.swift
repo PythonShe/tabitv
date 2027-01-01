@@ -11,6 +11,7 @@ final class GuideViewController: NSViewController {
     private let empty = NSTextField(labelWithString: String(localized: "No Guide"))
     private var popover: NSPopover?
     private var hasOpened = false
+    private var shownSelection: Catalog.Selection?
     /// Room for the picture in the corner, so that it never covers the end.
     var bottomInset: CGFloat = 0 { didSet { scroll.contentInsets.bottom = bottomInset } }
     /// The first visible day changed, for the toolbar.
@@ -23,10 +24,17 @@ final class GuideViewController: NSViewController {
         session.observe(self) { [weak self] event in
             guard let self, isViewLoaded else { return }
             switch event {
-            case .channels: showChannels()
+            case .channels:
+                showChannels()
+                // Another group is another guide; a refresh leaves it alone.
+                if shownSelection != session.selection {
+                    shownSelection = session.selection
+                    scroll(to: 0)
+                    showCurrentChannel()
+                }
             case .guide: grid.forget()
             case .minute: if !view.isHidden { grid.updateNow() }
-            case .place: if session.place == .guide { grid.updateNow() }
+            case .place: if session.place == .guide { grid.updateNow(); comeBack() } else { leave() }
             default: break
             }
         }
@@ -64,6 +72,7 @@ final class GuideViewController: NSViewController {
         axis.grid = grid
         grid.onPlay = { [weak self] in self?.play($0, $1) }
         grid.onOpen = { [weak self] in self?.showDetails($1, $2, $3) }
+        shownSelection = session.selection
         showChannels()
     }
 
@@ -91,7 +100,36 @@ final class GuideViewController: NSViewController {
     }
 
     /// Now stands a quarter down: a little of what was, much of what comes.
-    func goToNow() { go(to: .now.addingTimeInterval(-Double(scroll.contentView.bounds.height / 4 / grid.hourHeight) * 3600)) }
+    func goToNow() {
+        showCurrentChannel()
+        go(to: .now.addingTimeInterval(-Double(scroll.contentView.bounds.height / 4 / grid.hourHeight) * 3600))
+    }
+
+    /// Moves sideways only when the channel that is on is out of sight.
+    private func showCurrentChannel() {
+        guard let id = session.now?.channel?.id, let index = grid.channels.firstIndex(where: { $0.id == id }) else { return }
+        let left = CGFloat(index) * GuideStyle.columnWidth, visible = scroll.contentView.bounds
+        if left < visible.minX || left + GuideStyle.columnWidth > visible.maxX { scroll(to: left) }
+    }
+
+    private var isAtNow: Bool { let visible = scroll.contentView.bounds; return (visible.minY ... visible.maxY).contains(grid.y(.now)) }
+    private var left: (channel: Int64?, wasAtNow: Bool)?
+
+    private func leave() { if hasOpened, left == nil { left = (session.now?.channel?.id, isAtNow) } }
+
+    /// Time went on and the channel may be another one. Whoever had looked
+    /// elsewhere finds the guide as it was.
+    private func comeBack() {
+        guard let before = left else { return }
+        left = nil
+        if before.wasAtNow, !isAtNow { goToNow() } else if before.channel != session.now?.channel?.id { showCurrentChannel() }
+    }
+
+    private func scroll(to x: CGFloat) {
+        let bounds = scroll.contentView.bounds
+        scroll.contentView.scroll(to: CGPoint(x: max(0, min(grid.frame.width - bounds.width, x)), y: bounds.minY))
+        scroll.reflectScrolledClipView(scroll.contentView)
+    }
 
     func go(to date: Date) {
         let limit = grid.frame.height + bottomInset - scroll.contentView.bounds.height
@@ -128,11 +166,7 @@ final class GuideViewController: NSViewController {
 
     private func showDetails(_ programme: Programme, _ channel: Channel, _ frame: CGRect) {
         popover?.close()
-        let next = NSPopover()
-        next.behavior = .transient
-        next.contentViewController = ProgrammeDetailViewController(programme, channel) { [weak self] in self?.play(programme, channel) }
-        popover = next
-        next.show(relativeTo: frame.intersection(grid.visibleRect), of: grid, preferredEdge: .maxX)
+        popover = ProgrammeDetailViewController.show(programme, channel, beside: frame, of: grid) { [weak self] in self?.play(programme, channel) }
     }
 }
 
@@ -241,9 +275,18 @@ final class GuideAxis: NSView {
 
 /// Everything the guide knows about one programme.
 final class ProgrammeDetailViewController: NSViewController {
-    private let programme: Programme, channel: Channel, onPlay: () -> Void
+    private let programme: Programme, channel: Channel, onPlay: (() -> Void)?
 
-    init(_ programme: Programme, _ channel: Channel, onPlay: @escaping () -> Void) {
+    static func show(_ programme: Programme, _ channel: Channel, beside frame: CGRect, of view: NSView, onPlay: (() -> Void)? = nil) -> NSPopover {
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.contentViewController = ProgrammeDetailViewController(programme, channel, onPlay: onPlay)
+        popover.show(relativeTo: frame.intersection(view.visibleRect), of: view, preferredEdge: .maxX)
+        return popover
+    }
+
+    /// Without `onPlay` there is no button.
+    init(_ programme: Programme, _ channel: Channel, onPlay: (() -> Void)?) {
         self.programme = programme
         self.channel = channel
         self.onPlay = onPlay
@@ -273,7 +316,7 @@ final class ProgrammeDetailViewController: NSViewController {
         stack.spacing = 6
         if let subtitle = programme.subtitle { stack.addArrangedSubview(label(subtitle, 13)) }
         if let summary = programme.summary { stack.addArrangedSubview(label(summary, 13, lines: 14)) }
-        if programme.start <= .now, programme.stop > .now || channel.keeps(programme) {
+        if onPlay != nil, programme.start <= .now, programme.stop > .now || channel.keeps(programme) {
             let button = NSButton(title: "", image: NSImage(systemSymbolName: "play.fill", accessibilityDescription: String(localized: "Play")) ?? NSImage(), target: self, action: #selector(play))
             button.imagePosition = .imageOnly
             button.bezelStyle = .glass
@@ -289,5 +332,5 @@ final class ProgrammeDetailViewController: NSViewController {
         view = stack
     }
 
-    @objc private func play() { onPlay() }
+    @objc private func play() { onPlay?() }
 }
