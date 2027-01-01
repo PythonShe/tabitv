@@ -106,6 +106,12 @@ by reading, and a guide day that starts at 04:00.
 
 Not covered: DASH, and ARIB superimposed text.
 
+## Updates
+
+Sparkle reads `appcast.xml` from the latest GitHub release, twice a day and at
+launch when that is due. Feed and download are signed. An update found while
+something plays waits for a pause, the end or the next launch.
+
 ## Data
 
 SQLite through GRDB. Parsing, imports and queries run off the main thread.

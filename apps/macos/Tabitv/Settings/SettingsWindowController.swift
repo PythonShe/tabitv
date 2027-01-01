@@ -1,11 +1,14 @@
 import AppKit
+import Sparkle
 import TabiCatalog
 
 final class SettingsWindowController: NSWindowController, NSWindowDelegate {
-    init(session: Session) {
+    init(session: Session, updates: SPUUpdater? = nil) {
         let tabs = NSTabViewController()
         tabs.tabStyle = .toolbar
-        for (controller, title, symbol) in [(SourcesPane(session: session), String(localized: "Sources"), "antenna.radiowaves.left.and.right"), (PlaybackPane(session: session), String(localized: "Playback"), "play.rectangle")] as [(NSViewController, String, String)] {
+        var panes: [(NSViewController, String, String)] = [(SourcesPane(session: session), String(localized: "Sources"), "antenna.radiowaves.left.and.right"), (PlaybackPane(session: session), String(localized: "Playback"), "play.rectangle")]
+        if let updates { panes.append((UpdatesPane(updates), String(localized: "Updates"), "arrow.down.circle")) }
+        for (controller, title, symbol) in panes {
             controller.title = title
             let item = NSTabViewItem(viewController: controller)
             item.label = title
@@ -281,5 +284,35 @@ final class PlaybackPane: NSViewController {
         case resume: Settings.resumesLastChannel = resume.state == .on
         default: Settings.refreshHours = Self.hours[max(0, refresh.indexOfSelectedItem)]
         }
+    }
+}
+
+final class UpdatesPane: NSViewController {
+    private let updates: SPUUpdater
+
+    init(_ updates: SPUUpdater) {
+        self.updates = updates
+        super.init(nibName: nil, bundle: nil)
+        preferredContentSize = NSSize(width: 640, height: 88)
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    override func loadView() {
+        let check = NSButton(checkboxWithTitle: String(localized: "Check for updates automatically"), target: nil, action: nil)
+        let install = NSButton(checkboxWithTitle: String(localized: "Install updates automatically"), target: nil, action: nil)
+        // Sparkle's own window can change the second one too.
+        check.bind(.value, to: updates, withKeyPath: #keyPath(SPUUpdater.automaticallyChecksForUpdates))
+        install.bind(.value, to: updates, withKeyPath: #keyPath(SPUUpdater.automaticallyDownloadsUpdates))
+        install.bind(.enabled, to: updates, withKeyPath: #keyPath(SPUUpdater.allowsAutomaticUpdates))
+        let stack = NSStackView(views: [check, install])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 10
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        let root = NSView()
+        root.addSubview(stack)
+        NSLayoutConstraint.activate([stack.topAnchor.constraint(equalTo: root.topAnchor, constant: 20), stack.centerXAnchor.constraint(equalTo: root.centerXAnchor)])
+        view = root
     }
 }

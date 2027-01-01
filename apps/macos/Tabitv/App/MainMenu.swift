@@ -25,8 +25,11 @@ enum MainMenu {
         let services = NSMenuItem(title: String(localized: "Services"), action: nil, keyEquivalent: "")
         services.submenu = NSMenu()
         NSApp.servicesMenu = services.submenu
+        let update = item(String(localized: "Check for Updates\u{2026}"), nil)
+        delegate.updater?.connect(update)
+        update.isHidden = delegate.updater == nil
         _ = add("tabitv", [
-            item(String(localized: "About tabitv"), #selector(NSApplication.orderFrontStandardAboutPanel(_:))), .separator(),
+            item(String(localized: "About tabitv"), #selector(NSApplication.orderFrontStandardAboutPanel(_:))), update, .separator(),
             item(String(localized: "Settings\u{2026}"), #selector(AppDelegate.showSettings(_:)), ",", target: delegate), .separator(), services, .separator(),
             item(String(localized: "Hide tabitv"), #selector(NSApplication.hide(_:)), "h"), item(String(localized: "Hide Others"), #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]),
             item(String(localized: "Show All"), #selector(NSApplication.unhideAllApplications(_:))), .separator(),

@@ -1,4 +1,5 @@
 import AppKit
+import Sparkle
 import Testing
 @testable import TabiCatalog
 @testable import TabiPlayback
@@ -188,5 +189,52 @@ extension WindowTests {
         }
         await stand.shoot("settings-problem", view: settings.window?.contentView?.superview)
         await stand.close()
+    }
+}
+
+/// When an update that was found in the background may be shown.
+@MainActor
+struct UpdateReminderTests {
+    private final class Scene { var isWatching = true, isActive = true, shown = 0 }
+
+    private func reminder(_ scene: Scene) -> UpdateReminder {
+        let reminder = UpdateReminder(isWatching: { scene.isWatching }, isActive: { scene.isActive })
+        reminder.present = { scene.shown += 1 }
+        return reminder
+    }
+
+    @Test func anUpdateWaitsForThePicture() {
+        let scene = Scene(), reminder = reminder(scene), update = SUAppcastItem.empty()
+        #expect(!reminder.standardUserDriverShouldHandleShowingScheduledUpdate(update, andInImmediateFocus: true))
+        reminder.hold()
+        reminder.offer()
+        #expect(scene.shown == 0)
+        scene.isWatching = false
+        scene.isActive = false
+        reminder.offer()
+        #expect(scene.shown == 0)
+        scene.isActive = true
+        reminder.offer()
+        reminder.offer()
+        #expect(scene.shown == 1)
+        #expect(reminder.standardUserDriverShouldHandleShowingScheduledUpdate(update, andInImmediateFocus: false))
+    }
+
+    @Test func anUpdateSeenThroughTheMenuIsNotOfferedAgain() {
+        let scene = Scene(), reminder = reminder(scene)
+        reminder.hold()
+        reminder.standardUserDriverDidReceiveUserAttention(forUpdate: .empty())
+        scene.isWatching = false
+        reminder.offer()
+        #expect(scene.shown == 0)
+    }
+
+    @Test func launchingIsAGoodMoment() {
+        let scene = Scene(), reminder = reminder(scene), update = SUAppcastItem.empty()
+        reminder.launched = .now
+        #expect(reminder.standardUserDriverShouldHandleShowingScheduledUpdate(update, andInImmediateFocus: true))
+        #expect(!reminder.standardUserDriverShouldHandleShowingScheduledUpdate(update, andInImmediateFocus: false))
+        reminder.launched = .now - .seconds(60)
+        #expect(!reminder.standardUserDriverShouldHandleShowingScheduledUpdate(update, andInImmediateFocus: true))
     }
 }

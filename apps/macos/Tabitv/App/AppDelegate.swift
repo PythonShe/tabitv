@@ -7,6 +7,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var main: MainWindowController?
     private var settings: SettingsWindowController?
     private var systemPlayer: SystemPlayer?
+    private(set) lazy var updater = Updater { [weak self] in self?.session?.isRunning == true }
     let audioMenu = NSMenu(), subtitleMenu = NSMenu()
     private var pending: [URL] = []
 
@@ -38,12 +39,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             systemPlayer = SystemPlayer(session: session)
             controller.showWindow(nil)
             NSApp.activate()
+            session.observe(self) { [updater] in if $0 == .state || $0 == .now { updater?.reminder.offer() } }
+            updater?.start()
             await session.load()
             open(pending)
             pending = []
         }
     }
 
+    func applicationDidBecomeActive(_: Notification) { updater?.reminder.offer() }
     func applicationShouldTerminateAfterLastWindowClosed(_: NSApplication) -> Bool { true }
     func applicationSupportsSecureRestorableState(_: NSApplication) -> Bool { true }
 
@@ -89,7 +93,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc func showSettings(_: Any?) {
         guard let session else { return }
-        if settings == nil { settings = SettingsWindowController(session: session) }
+        if settings == nil { settings = SettingsWindowController(session: session, updates: updater?.settings) }
         settings?.showWindow(nil)
     }
 

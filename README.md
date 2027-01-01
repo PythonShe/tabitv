@@ -42,7 +42,7 @@ Needs a Mac with Apple silicon and macOS 27.
 
 Open the disk image from the [latest release](https://github.com/PythonShe/tabitv/releases/latest)
 and drag tabitv to Applications. The zip holds the same app, signed and
-notarized.
+notarized. Later versions install from within the app.
 
 ## Keys
 
@@ -77,6 +77,7 @@ swift test --package-path Packages/TabiCore
 | [FFmpeg](https://ffmpeg.org) 9.1 | LGPL 2.1 or later, built without GPL parts as a library of its own |
 | [libaribcaption](https://github.com/xqq/libaribcaption) 1.1.2 | MIT |
 | [GRDB.swift](https://github.com/groue/GRDB.swift) 7.12.1 | MIT |
+| [Sparkle](https://sparkle-project.org) 2.11.2 | MIT |
 
 `scripts/build-vendor.sh` downloads the exact sources and has every build
 option. The license texts are in the app and in
