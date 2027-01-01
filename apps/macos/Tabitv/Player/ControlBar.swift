@@ -15,7 +15,8 @@ final class ControlBar: NSView {
     private let live = LiveBadge()
     private let volume = NSSlider(value: 1, minValue: 0, maxValue: 1, target: nil, action: nil)
     private var timer: Timer?
-    private var menuIsOpen = false
+    /// A menu that belongs to the picture; the bar stays while it is open.
+    var menuIsOpen = false
 
     var isBusy: Bool { menuIsOpen || scrubber.isDragging }
 
@@ -74,6 +75,8 @@ final class ControlBar: NSView {
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
     override func mouseDown(with event: NSEvent) { onInteraction?() }
+    /// Or the picture below would take it for a drag of the window.
+    override func mouseDragged(with event: NSEvent) {}
 
     private static func symbol(_ name: String, _ label: String, _ size: CGFloat) -> NSImage {
         (NSImage(systemSymbolName: name, accessibilityDescription: label) ?? NSImage()).withSymbolConfiguration(.init(pointSize: size, weight: .medium)) ?? NSImage()
@@ -132,8 +135,8 @@ final class ControlBar: NSView {
         name(full, isFull ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right", isFull ? String(localized: "Exit Full Screen") : String(localized: "Full Screen"), 15)
         back.isEnabled = session.canSeek
         forward.isEnabled = session.canSeek
-        let muteLabel = player.isMuted ? String(localized: "Unmute") : String(localized: "Mute")
-        let volumeSymbol = player.isMuted || player.volume == 0 ? "speaker.slash.fill" : player.volume < 0.34 ? "speaker.wave.1.fill" : player.volume < 0.67 ? "speaker.wave.2.fill" : "speaker.wave.3.fill"
+        let muteLabel = session.isSilent ? String(localized: "Unmute") : String(localized: "Mute")
+        let volumeSymbol = session.isSilent ? "speaker.slash.fill" : player.volume < 0.34 ? "speaker.wave.1.fill" : player.volume < 0.67 ? "speaker.wave.2.fill" : "speaker.wave.3.fill"
         name(mute, volumeSymbol, muteLabel, 14)
         volume.floatValue = player.isMuted ? 0 : player.volume
         tracks.isEnabled = !player.tracks.tracks.filter { $0.kind != .video }.isEmpty
@@ -170,7 +173,7 @@ final class ControlBar: NSView {
         return s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60) : String(format: "%d:%02d", s / 60, s % 60)
     }
 
-    @objc private func volumeChanged() { onInteraction?(); session.setVolume(volume.floatValue) }
+    @objc private func volumeChanged() { onInteraction?(); session.setVolume(volume.floatValue, isSettled: NSApp.currentEvent?.type != .leftMouseDragged) }
     @objc private func goLive() { session.goLive() }
 
     @objc private func showTracks() {

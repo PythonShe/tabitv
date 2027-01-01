@@ -44,6 +44,8 @@ final class VideoView: NSView {
             }
             setAccessibilityRole(isTile ? .button : .group)
             setAccessibilityLabel(isTile ? String(localized: "Watch") : String(localized: "Video"))
+            // It may have stopped while there was no room for controls.
+            if !isTile, isStill { setControls(true) }
             needsLayout = true
         }
     }
@@ -152,7 +154,7 @@ final class VideoView: NSView {
             controls.update()
             status.update()
             if session.state == .playing { banner.hide(after: 2.5) }
-            if session.state == .paused || NSWorkspace.shared.isVoiceOverEnabled { setControls(true) } else { scheduleHide() }
+            if isStill || NSWorkspace.shared.isVoiceOverEnabled { setControls(true) } else { scheduleHide() }
         case .tracks, .volume, .sources: controls.update()
         case .aspect: needsLayout = true
         case .minute: controls.update()
@@ -180,8 +182,11 @@ final class VideoView: NSView {
         scheduleHide()
     }
 
+    /// Nothing moves until somebody presses play.
+    private var isStill: Bool { session.state == .paused || session.state == .ended }
+
     private var mustStay: Bool {
-        session.state == .paused || controls.isBusy || NSWorkspace.shared.isVoiceOverEnabled
+        isStill || controls.isBusy || NSWorkspace.shared.isVoiceOverEnabled
     }
 
     private func scheduleHide() {
@@ -237,7 +242,60 @@ final class VideoView: NSView {
     override func accessibilityPerformPress() -> Bool { if isTile { onClickInTile?() }; return isTile }
     override func mouseUp(with event: NSEvent) { if isTile { onClickInTile?() } }
     override var mouseDownCanMoveWindow: Bool { !isTile }
+
+    /// The system moves the window only by its title bar, which fades away
+    /// over the picture.
+    override func mouseDragged(with event: NSEvent) {
+        guard !isTile, let window, !window.styleMask.contains(.fullScreen) else { return }
+        window.performDrag(with: event)
+    }
+
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { isTile }
+
+    override func menu(for _: NSEvent) -> NSMenu? {
+        guard !isTile, let now = session.now else { return nil }
+        typealias W = MainWindowController
+        let menu = NSMenu()
+        // The window names, ticks and disables these as in the menu bar.
+        func add(_ title: String, _ action: Selector) { menu.addItem(withTitle: title, action: action, keyEquivalent: "") }
+        func add(_ title: String, _ fill: (NSMenu, Session, Bool) -> Void) {
+            let item = NSMenuItem(title: title, action: nil, keyEquivalent: ""), tracks = NSMenu()
+            tracks.autoenablesItems = false
+            fill(tracks, session, false)
+            item.submenu = tracks
+            menu.addItem(item)
+        }
+        menu.allowsContextMenuPlugIns = false
+        add(String(localized: "Play"), #selector(W.togglePlay(_:)))
+        if now.channel != nil { add(String(localized: "Go to Live"), #selector(W.goLive(_:))) }
+        menu.addItem(.separator())
+        add(String(localized: "Audio")) { TrackMenu.addAudio(to: $0, $1, header: $2) }
+        add(String(localized: "Subtitles")) { TrackMenu.addSubtitles(to: $0, $1, header: $2) }
+        menu.addItem(.separator())
+        add(String(localized: "Picture in Picture"), #selector(W.togglePictureInPicture(_:)))
+        let isFull = window?.styleMask.contains(.fullScreen) == true
+        add(isFull ? String(localized: "Exit Full Screen") : String(localized: "Full Screen"), #selector(NSWindow.toggleFullScreen(_:)))
+        menu.addItem(.separator())
+        add(String(localized: "Enhance Picture"), #selector(W.toggleEnhance(_:)))
+        add(String(localized: "Smooth Motion"), #selector(W.toggleSmoothMotion(_:)))
+        if now.channel != nil {
+            menu.addItem(.separator())
+            add(String(localized: "Add to Favorites"), #selector(W.toggleFavorite(_:)))
+        }
+        return menu
+    }
+
+    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
+        super.willOpenMenu(menu, with: event)
+        controls.menuIsOpen = true
+        pointerMoved()
+    }
+
+    override func didCloseMenu(_ menu: NSMenu, with event: NSEvent?) {
+        super.didCloseMenu(menu, with: event)
+        controls.menuIsOpen = false
+        pointerMoved()
+    }
 
     override func magnify(with event: NSEvent) {
         guard !isTile, let window else { return }

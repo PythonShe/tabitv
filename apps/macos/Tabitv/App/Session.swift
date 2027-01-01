@@ -110,6 +110,7 @@ final class Session {
         refresher = Refresher(catalog: catalog)
         selection = Settings.selection
         player.setVolume(Settings.volume, muted: Settings.isMuted)
+        if player.volume > 0 { audibleVolume = player.volume }
         player.enhances = Settings.enhances
         player.smoothsMotion = Settings.smoothsMotion
         player.prefersSubtitles = Settings.prefersSubtitles
@@ -526,14 +527,21 @@ final class Session {
 
     // MARK: Sound and picture
 
-    func setVolume(_ volume: Float, muted: Bool? = nil) {
+    /// The last one that could be heard, for coming back from zero.
+    private var audibleVolume: Float = 0.5
+    var isSilent: Bool { player.isMuted || player.volume == 0 }
+
+    /// While the slider moves the volume is not settled: on its way to zero it
+    /// passes levels nobody chose.
+    func setVolume(_ volume: Float, muted: Bool? = nil, isSettled: Bool = true) {
         player.setVolume(volume, muted: muted ?? (volume > 0 ? false : player.isMuted))
+        if player.volume > 0, isSettled { audibleVolume = player.volume }
         Settings.volume = player.volume
         Settings.isMuted = player.isMuted
         send(.volume)
     }
 
-    func toggleMute() { setVolume(player.volume, muted: !player.isMuted) }
+    func toggleMute() { if player.volume == 0 { setVolume(audibleVolume, muted: false) } else { setVolume(player.volume, muted: !player.isMuted) } }
 
     func toggleEnhance() {
         player.enhances.toggle()
