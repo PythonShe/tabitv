@@ -41,8 +41,8 @@ tabitv comes without channels. It plays what you have access to.
 Needs a Mac with Apple silicon and macOS 27.
 
 Open the disk image from the [latest release](https://github.com/PythonShe/tabitv/releases/latest)
-and drag tabitv to Applications. The zip holds the same app. Both are signed
-and notarized.
+and drag tabitv to Applications. The zip holds the same app, signed and
+notarized.
 
 ## Keys
 
