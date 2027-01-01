@@ -84,7 +84,7 @@ targets:
         NSSupportsAutomaticTermination: false
         SUFeedURL: "$(UPDATE_FEED)"
         # The other half is in the keychain of whoever releases.
-        SUPublicEDKey: "I1pECoCqjKEjwmiGi3J6NabiH2OJtgBLUhwtjjr/hUU="
+        SUPublicEDKey: "I1pECoCqjKEjwmiGi3J6NabiH2OJtgBLUhwtjjr/hUU=" # gitleaks:allow (public)
         SUEnableInstallerLauncherService: true
         SUEnableAutomaticChecks: true
         # Twice a day: someone who watches every evening is then asked at
